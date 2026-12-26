@@ -46,6 +46,25 @@ python3 quality_agent/review.py --report after.json --baseline before.json \
 
 仅改路径、指标不变的函数会从增量清单消失。若指标上升，清单会同时展示原位置、新位置和变化值。每条路径在对应报告中都必须有函数记录，映射必须一一对应。交换路径时需同时提供两个方向。遇到目标冲突或缺少文件记录时，工具会拒绝比较并指出问题。函数改名或同名定义顺序改变仍需人工确认。
 
+## 让 CI 按增量风险决定是否通过
+
+以下命令把评审结果写入 JSON 文件。若本次出现基线未见的高风险函数，或现有函数任一指标上升且当前为高风险，命令会返回 1。原本就存在且没有变差的高风险函数不会阻止通过。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --fail-on high --json --top 10 > review.json
+```
+
+| 参数 | 检查范围 |
+|---|---|
+| `--fail-on medium` | 中风险和高风险建议 |
+| `--fail-on high` | 只计高风险建议 |
+| 不传 `--fail-on` | 仅评审，发现问题仍返回 0 |
+
+检查通过返回 0，达到指定风险阈值返回 1，命令行参数、报告或扫描错误返回 2。出错时请查看标准错误输出。省略 `--baseline` 会检查整个当前报告，重命名的文件可配合 `--rename` 对齐。请确保两份输入均未过滤、扫描范围及配置一致。
+
+`--top` 只限制展示条数。阈值始终检查完整的建议列表。可独立使用 `--json`。评审格式版本为 `review_version: 1`。读取 `total_findings` 获取完整建议数，`gate.matched` 获取触发阈值的总数，`gate.passed` 表示是否通过。未设置阈值时 `gate` 为 `null`。每条 `findings` 含 `current`、可选的 `baseline`、重构建议和变化类型。变化类型 `current` 表示未指定基线，`unmatched` 表示未找到对应记录，`increased` 表示至少一项指标上升。指标 `cc`、`cognitive`、`depth` 分别代表圈复杂度、认知复杂度和嵌套深度。
+
 ## 在 iCode 内交互分析
 
 先准备 `pyscn-mcp`。从本仓库构建后，在同一个终端运行以下命令。将 `project` 换成要评审的目录。安装 ZIP 时把 `plugin` 改为 ZIP 文件的绝对路径。

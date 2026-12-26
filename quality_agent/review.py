@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
@@ -175,12 +175,47 @@ def format_entry(i, fn, old, comparing):
     )
 
 
-def review(current, baseline=None, top=5, renames=()):
+def rank_changes(current, baseline, renames):
     if renames:
         if baseline is None:
             raise ValueError("--rename 需要同时指定 --baseline")
         baseline = align_baseline(current, baseline, rename_map(renames))
-    ranked = candidates(current, baseline)
+    return candidates(current, baseline)
+
+
+def gate_result(ranked, threshold):
+    """Apply a threshold to the full ranking, independently of display limits."""
+    if threshold is None:
+        return None
+    matched = sum(threshold == "medium" or fn.risk == "high" for fn, _ in ranked)
+    return {"threshold": threshold, "matched": matched, "passed": matched == 0}
+
+
+def machine_review(current, comparing, ranked, top, gate):
+    return {
+        "review_version": 1,
+        "compared_to_baseline": comparing,
+        "total_functions": len(current),
+        "total_findings": len(ranked),
+        "gate": gate,
+        "findings": [
+            {
+                "change": "increased" if old else "unmatched" if comparing else "current",
+                "current": asdict(fn),
+                "baseline": asdict(old) if old else None,
+                "advice": fn.advice(),
+            }
+            for fn, old in ranked[:top]
+        ],
+    }
+
+
+def review(current, baseline=None, top=5, renames=()):
+    ranked = rank_changes(current, baseline, renames)
+    return markdown(current, baseline, ranked, top)
+
+
+def markdown(current, baseline, ranked, top):
     scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
     lines = [
         "# Python 代码质量评审",
@@ -223,6 +258,10 @@ def main(argv=None):
         help="指定基线报告与当前报告中的文件改名路径，可重复使用",
     )
     parser.add_argument("--top", type=int, default=5, help="最多展示几条建议，默认 5")
+    parser.add_argument("--json", action="store_true", help="输出适合自动化处理的评审 JSON")
+    parser.add_argument(
+        "--fail-on", choices=("medium", "high"), help="有建议达到该风险等级时退出码为 1"
+    )
     args = parser.parse_args(argv)
     if args.top < 1:
         parser.error("--top 必须为正整数")
@@ -231,10 +270,23 @@ def main(argv=None):
     try:
         baseline = parse_report(args.baseline.read_bytes()) if args.baseline else None
         raw = args.report.read_bytes() if args.report else scan(args.directory)
-        print(review(parse_report(raw), baseline, args.top, renames=args.rename))
+        current = parse_report(raw)
+        ranked = rank_changes(current, baseline, args.rename)
+        gate = gate_result(ranked, args.fail_on)
+        if args.json:
+            result = machine_review(current, baseline is not None, ranked, args.top, gate)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(markdown(current, baseline, ranked, args.top))
+            if gate is not None:
+                verdict = "通过" if gate["passed"] else "未通过"
+                print(
+                    f"\n质量检查{verdict}。达到 {args.fail_on} 风险阈值的建议共 {gate['matched']} 项。"
+                )
+        return 1 if gate and not gate["passed"] else 0
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
