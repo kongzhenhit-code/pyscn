@@ -206,6 +206,10 @@ directory = "reports"
 
 > ⚙️ Run `pyscn init` to generate a full configuration file with all available options
 
+### Directory access
+
+If pyscn cannot list a directory that might contain selected files, the scan fails and reports the path. To leave a whole subtree out of the scan, use a project-relative exclusion such as `exclude_patterns = ["pkg/generated/**"]` in `[analysis]`. A rule excluding one filename still requires listing the directory to find other files. Hidden subdirectories, skipped package names and non-recursive child directories remain outside the walk.
+
 ### Analyze a source package named `build`
 
 The default directory walk skips `build`, `dist`, `venv` and `env`. For a real Python package with one of these names, pass the directory directly, for example `pyscn analyze pkg/engine/build`. To include selected files in a project scan, add an explicit project-relative path to your configuration.

@@ -779,3 +779,103 @@ func TestFileReader_PermissionHandling(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, exists)
 }
+
+func TestCollectDirectoryWalkError(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "gone")
+	files, err := NewFileReader().collectFromDirectory(missing, true, root, domain.PythonFileSelection{})
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, files)
+}
+
+func TestCollectUnreadableDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name, dir, include, exclude string
+		shallow, wantErr            bool
+	}{
+		{name: "requested", dir: "logic", wantErr: true},
+		{name: "bare filename", dir: "logic", include: "control.py", wantErr: true},
+		{name: "file exclusion", dir: "logic", exclude: "logic/one.py", wantErr: true},
+		{name: "directory name alone", dir: "logic", exclude: "logic", wantErr: true},
+		{name: "excluded tree", dir: "logic", exclude: "./logic/**"},
+		{name: "excluded tests", dir: "tests", exclude: "**/tests/**"},
+		{name: "unrelated selection", dir: "logic", include: "src/*.py"},
+		{name: "nonrecursive", dir: "logic", shallow: true},
+		{name: "hidden", dir: ".hidden"},
+		{name: "reserved", dir: "build", include: "**/*.py"},
+		{name: "explicit package", dir: "build", include: "build/*.py", wantErr: true},
+		{name: "excluded package", dir: "build", include: "build/*.py", exclude: "build/**"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			control := createTestFile(t, root, "control.py", "pass")
+			dir := filepath.Join(root, tt.dir)
+			createTestFile(t, dir, "other.py", "pass")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Skipf("cannot deny directory access: %v", err)
+			}
+			t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
+			if _, err := os.ReadDir(dir); !os.IsPermission(err) {
+				t.Skip("filesystem allows listing a mode-000 directory")
+			}
+			var selection domain.PythonFileSelection
+			if tt.include != "" {
+				selection.IncludePatterns = []string{tt.include}
+			}
+			if tt.exclude != "" {
+				selection.ExcludePatterns = []string{tt.exclude}
+			}
+			files, err := NewFileReader().collectFromDirectory(root, !tt.shallow, root, selection)
+			if tt.wantErr {
+				assert.ErrorIs(t, err, os.ErrPermission)
+				assert.ErrorContains(t, err, tt.dir)
+				assert.Nil(t, files)
+				return
+			}
+			assert.NoError(t, err)
+			if tt.include == "" || tt.include == "**/*.py" {
+				assert.Equal(t, []string{control}, files)
+			}
+		})
+	}
+}
+
+func TestCollectWalkSymlinks(t *testing.T) {
+	root := t.TempDir()
+	target := createTestFile(t, t.TempDir(), "thing.py", "pass")
+	link := filepath.Join(root, "link.py")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlinks: %v", err)
+	}
+	if err := os.Symlink(filepath.Dir(target), filepath.Join(root, "folder")); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	files, err := NewFileReader().CollectPythonFiles([]string{root}, true, nil, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{link}, files)
+}
+
+func TestMaySelectBelow(t *testing.T) {
+	for _, tt := range []struct {
+		dir, include, exclude string
+		want                  bool
+	}{
+		{".", "src/*.py", "", true},
+		{"..", "src/*.py", "", true},
+		{"pkg", "pkg/*.py", "", true},
+		{"pkg/sub", "pkg/*.py", "", false},
+		{"pkg/sub", "pkg/**", "", true},
+		{"pkg/sub", "pkg/**/*.py", "", true},
+		{"pkg/sub", "control.py", "", true},
+		{"pkg/sub", "./pkg/sub/*.py", "", true},
+		{"pkg/sub", "pkg/other/*.py", "", false},
+		{"pkg/sub", "pkg/{sub,other}/*.py", "", true},
+		{"pkg/sub", "**/*.py", "**/sub/**", false},
+		{"pkg/sub", "**/*.py", "pkg/sub/*.py", true},
+		{"pkg/sub", "**/*.py", "pkg/sub", true},
+		{"pkg/sub", "**/*.py", "sub/**", true},
+	} {
+		selection := domain.PythonFileSelection{IncludePatterns: []string{tt.include}, ExcludePatterns: []string{tt.exclude}}
+		assert.Equal(t, tt.want, maySelectBelow(tt.dir, selection), "%+v", tt)
+	}
+}

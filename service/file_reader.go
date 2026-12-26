@@ -93,10 +93,11 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 	var files []string
 	named := selection.NamedDirectoryRules()
 
-	walkFunc := func(path string, info os.FileInfo, err error) error {
+	// WalkDir visits directories before reading them, so skipped trees need
+	// no read permission. A later read error means the scan is incomplete.
+	walkFunc := func(path string, info os.DirEntry, err error) error {
 		if err != nil {
-			// Log warning but continue processing other files
-			return nil
+			return err
 		}
 
 		// Skip directories if not recursive
@@ -128,8 +129,18 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 			}
 		}
 
-		// Check if it's a Python file
-		if !info.IsDir() && f.IsValidPythonFile(path) {
+		if info.IsDir() {
+			rel, err := analyzer.ProjectRelativePath(projectRoot, path)
+			if err != nil {
+				return err
+			}
+			if !maySelectBelow(rel, selection) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if f.IsValidPythonFile(path) {
 			included, err := MatchesPythonFileSelection(projectRoot, path, selection)
 			if err != nil {
 				return err
@@ -142,11 +153,50 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 		return nil
 	}
 
-	if err := filepath.Walk(dirPath, walkFunc); err != nil {
+	if err := filepath.WalkDir(dirPath, walkFunc); err != nil {
 		return nil, fmt.Errorf("failed to walk directory %s: %w", dirPath, err)
 	}
 
 	return files, nil
+}
+
+// maySelectBelow prunes only proven disjoint subtrees. A filename exclusion
+// (even one matching a directory name) says nothing about its descendants.
+func maySelectBelow(rel string, selection domain.PythonFileSelection) bool {
+	// Entries can be ancestors of a configured project root.
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return true
+	}
+	for _, pattern := range selection.ExcludePatterns {
+		if strings.HasSuffix(pattern, "/**") && analyzer.MatchPathPattern(pattern, rel) {
+			return false
+		}
+	}
+	for _, pattern := range selection.IncludePatterns {
+		if includeMayDescend(strings.TrimPrefix(pattern, "./"), rel) {
+			return true
+		}
+	}
+	return len(selection.IncludePatterns) == 0
+}
+
+func includeMayDescend(pattern, rel string) bool {
+	// Bare names match at any depth. Defer escapes, character classes and
+	// alternatives to the full matcher because they may contain separators.
+	if !strings.Contains(pattern, "/") || strings.ContainsAny(pattern, `[{\`) {
+		return true
+	}
+	for part := range strings.SplitSeq(rel, "/") {
+		head, tail, more := strings.Cut(pattern, "/")
+		if head == "**" {
+			return true
+		}
+		if !more || !analyzer.MatchPathPattern(head, part) {
+			return false
+		}
+		pattern = tail
+	}
+	return true
 }
 
 // Non-recursive walks have already pruned all descendants. Restrict this
