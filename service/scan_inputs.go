@@ -10,34 +10,42 @@ import (
 	"github.com/ludo-technologies/pyscn/domain"
 )
 
+// ScanScope carries the filter policy even when the project has no stable root.
+type ScanScope struct {
+	Fingerprint string
+	Inputs      *domain.ScanInputs
+}
+
 // CollectPythonFilesWithInputs records entry identities during the same pass
 // that selects files. A custom reader may use a different root or implement
 // its own collection policy, so leave its inputs unknown.
-func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recursive bool, selection domain.PythonFileSelection) ([]string, *domain.ScanInputs, error) {
+func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recursive bool, selection domain.PythonFileSelection) ([]string, ScanScope, error) {
 	f, ok := reader.(*FileReaderImpl)
 	if !ok {
 		files, err := reader.CollectPythonFiles(paths, recursive, selection.IncludePatterns, selection.ExcludePatterns)
-		return files, nil, err
+		return files, ScanScope{Fingerprint: selection.Fingerprint(false)}, err
 	}
 
 	root, anchored := findProjectRoot(paths)
-	var inputs *scanInputCollector
-	if anchored {
-		inputs = &scanInputCollector{root: root, anchor: ".", directories: []string{}, files: []string{}}
-	}
+	inputs := &scanInputCollector{root: root, anchor: ".", directories: []string{}, files: []string{}, unknown: !anchored}
 	files, err := f.collectPythonFiles(paths, recursive, selection, root, inputs)
-	if err != nil || inputs == nil || inputs.unknown || len(inputs.directories)+len(inputs.files) == 0 {
-		return files, nil, err
+	if err != nil {
+		return nil, ScanScope{}, err
+	}
+	scope := ScanScope{Fingerprint: selection.Fingerprint(inputs.explicitRoot)}
+	if inputs.unknown || len(inputs.directories)+len(inputs.files) == 0 {
+		return files, scope, nil
 	}
 	slices.Sort(inputs.directories)
 	slices.Sort(inputs.files)
-	return files, &domain.ScanInputs{
+	scope.Inputs = &domain.ScanInputs{
 		Version:     1,
 		Anchor:      scanPathDigest(inputs.anchor),
 		Directories: slices.Compact(inputs.directories),
 		Files:       slices.Compact(inputs.files),
 		FileAliases: inputs.aliases,
-	}, nil
+	}
+	return files, scope, nil
 }
 
 type scanInputCollector struct {
@@ -45,12 +53,20 @@ type scanInputCollector struct {
 	directories, files []string
 	aliases            map[string]string
 	unknown            bool
+	explicitRoot       bool
 }
 
 func (c *scanInputCollector) add(path string, directory, selectedFile bool) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		c.unknown = true
+		return
+	}
+	// Use the entry type observed during collection, not just its name.
+	if directory && domain.IsOptInDirectory(filepath.Base(absolute)) {
+		c.explicitRoot = true
+	}
+	if c.unknown {
 		return
 	}
 	rel, err := filepath.Rel(c.root, absolute)

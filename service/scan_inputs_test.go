@@ -23,11 +23,11 @@ func TestCollectPythonFilesWithInputs(t *testing.T) {
 		t.Helper()
 		want, err := reader.CollectPythonFiles(paths, true, selection.IncludePatterns, selection.ExcludePatterns)
 		require.NoError(t, err)
-		got, inputs, err := CollectPythonFilesWithInputs(reader, paths, true, selection)
+		got, scope, err := CollectPythonFilesWithInputs(reader, paths, true, selection)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
-		require.NotNil(t, inputs)
-		return inputs
+		require.NotNil(t, scope.Inputs)
+		return scope.Inputs
 	}
 
 	base := scan(".", "src", "src/fees.py")
@@ -57,9 +57,9 @@ func TestScanInputsOutermostEntry(t *testing.T) {
 	t.Chdir(root)
 	scan := func(paths ...string) *domain.ScanInputs {
 		t.Helper()
-		_, inputs, err := CollectPythonFilesWithInputs(NewFileReader(), paths, true, domain.PythonFileSelection{})
+		_, scope, err := CollectPythonFilesWithInputs(NewFileReader(), paths, true, domain.PythonFileSelection{})
 		require.NoError(t, err)
-		return inputs
+		return scope.Inputs
 	}
 	inputs := scan(".", "src", "src/pkg")
 	require.NotNil(t, inputs)
@@ -73,21 +73,21 @@ func TestScanInputsUnknown(t *testing.T) {
 	root := t.TempDir()
 	createTestFile(t, root, "src/fees.py", "pass")
 	for _, path := range []string{root, filepath.Join(root, "src")} {
-		files, inputs, err := CollectPythonFilesWithInputs(NewFileReader(), []string{path}, true, domain.PythonFileSelection{})
+		files, scope, err := CollectPythonFilesWithInputs(NewFileReader(), []string{path}, true, domain.PythonFileSelection{})
 		require.NoError(t, err)
 		require.Len(t, files, 1)
-		require.Nil(t, inputs)
+		require.Nil(t, scope.Inputs)
 	}
 	createTestFile(t, root, "requirements.txt", "")
-	_, inputs, err := CollectPythonFilesWithInputs(NewFileReader(), []string{root, filepath.Join(root, "missing.py")}, true, domain.PythonFileSelection{})
+	_, scope, err := CollectPythonFilesWithInputs(NewFileReader(), []string{root, filepath.Join(root, "missing.py")}, true, domain.PythonFileSelection{})
 	require.Error(t, err)
-	require.Nil(t, inputs)
+	require.Nil(t, scope.Inputs)
 
 	reader := &customInputReader{NewFileReader()}
-	files, inputs, err := CollectPythonFilesWithInputs(reader, []string{root}, true, domain.PythonFileSelection{})
+	files, scope, err := CollectPythonFilesWithInputs(reader, []string{root}, true, domain.PythonFileSelection{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"virtual.py"}, files)
-	require.Nil(t, inputs)
+	require.Nil(t, scope.Inputs)
 }
 
 type customInputReader struct{ *FileReaderImpl }
@@ -101,8 +101,67 @@ func TestScanInputsPackageAtConfigRoot(t *testing.T) {
 	createTestFile(t, root, ".pyscn.toml", "[analysis]\n")
 	createTestFile(t, root, "pkg/__init__.py", "")
 	createTestFile(t, root, "pkg/main.py", "pass")
-	_, inputs, err := CollectPythonFilesWithInputs(NewFileReader(), []string{root}, true, domain.PythonFileSelection{})
+	_, scope, err := CollectPythonFilesWithInputs(NewFileReader(), []string{root}, true, domain.PythonFileSelection{})
 	require.NoError(t, err)
-	require.NotNil(t, inputs)
-	require.Equal(t, []string{scanPathDigest(".")}, inputs.Directories)
+	require.NotNil(t, scope.Inputs)
+	require.Equal(t, []string{scanPathDigest(".")}, scope.Inputs.Directories)
+}
+
+func TestReservedSourceDirectorySelection(t *testing.T) {
+	root := t.TempDir()
+	createTestFile(t, root, "requirements.txt", "")
+	for _, name := range []string{
+		"pkg/keep.py", "pkg/build/one.py", "pkg/build/two.py", "pkg/build/two.pyi",
+		"pkg/build/private.py", "pkg/build/child/extra.py", "pkg/build/dist/inner.py",
+		"pkg/venv/skip.py", "other/build/one.py", "pkg/node_modules/no.py", ".hidden/no.py",
+		"pkg/.venv/no.py", "pkg/build/.private/hide.py",
+	} {
+		createTestFile(t, root, name, "pass")
+	}
+	t.Chdir(root)
+	reader := NewFileReader()
+	check := func(start string, recursive bool, patterns []string, want ...string) {
+		t.Helper()
+		got, err := reader.CollectPythonFiles([]string{start}, recursive, patterns, []string{"private.py"})
+		require.NoError(t, err)
+		for i := range got {
+			got[i] = filepath.ToSlash(got[i])
+		}
+		require.ElementsMatch(t, want, got)
+	}
+	all := []string{"**/*.py"}
+	check(".", true, all, "pkg/keep.py")
+	check(".", true, []string{"*.py", "**/build/*.py", "pkg/*/*.py"}, "pkg/keep.py")
+	check(".", true, []string{"**/*.py", "./pkg/build/one.py", "pkg/build/private.py"}, "pkg/keep.py", "pkg/build/one.py")
+	check("pkg", true, []string{"pkg/build/**/*.py"}, "pkg/build/one.py", "pkg/build/two.py", "pkg/build/child/extra.py")
+	check(".", true, []string{"pkg/build/dist/inner.py"}, "pkg/build/dist/inner.py")
+	check(".", true, []string{"pkg/build/**/*.py", "pkg/build/dist/*.py"}, "pkg/build/one.py", "pkg/build/two.py", "pkg/build/child/extra.py", "pkg/build/dist/inner.py")
+	check("pkg/build", true, all, "pkg/build/one.py", "pkg/build/two.py", "pkg/build/child/extra.py")
+	check("pkg/build", false, all, "pkg/build/one.py", "pkg/build/two.py")
+	check(".", false, []string{"pkg/build/*.py"})
+	check(".", true, []string{"pkg/node_modules/*.py", ".hidden/*.py", "pkg/.venv/*.py"})
+	sel := domain.PythonFileSelection{IncludePatterns: []string{"pkg/build/two.py"}}
+	check(".", true, sel.ForModules().IncludePatterns, "pkg/build/two.py", "pkg/build/two.pyi")
+}
+
+func TestExplicitSourceRootAliases(t *testing.T) {
+	for _, name := range []string{"build", "Build", "dist", "venv", "env"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			createTestFile(t, root, "requirements.txt", "")
+			file := createTestFile(t, root, name+"/model.py", "pass")
+			t.Chdir(root)
+			for _, dir := range []string{name, "./" + name + "/", filepath.Dir(file)} {
+				got, _, err := CollectPythonFilesWithInputs(NewFileReader(), []string{dir}, true, domain.PythonFileSelection{})
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				abs, err := filepath.Abs(got[0])
+				require.NoError(t, err)
+				require.Equal(t, file, abs)
+			}
+			got, err := NewFileReader().CollectPythonFiles([]string{"."}, true, []string{name + "/*.py"}, nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{filepath.Join(name, "model.py")}, got)
+		})
+	}
 }

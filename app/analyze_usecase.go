@@ -456,7 +456,7 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	}
 
 	// Validate and collect files using configured patterns
-	analysisFiles, scanInputs, err := service.CollectPythonFilesWithInputs(
+	analysisFiles, scanScope, err := service.CollectPythonFilesWithInputs(
 		uc.fileReader, paths, executionCfg.Recursive, executionCfg.PythonFileSelection(),
 	)
 	if err != nil {
@@ -570,8 +570,8 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	// supplied to CollectPythonFiles. Keep those rules out of public output.
 	if response.Complexity != nil {
 		complexity := *response.Complexity
-		complexity.FileSelectionFingerprint = executionCfg.PythonFileSelection().Fingerprint()
-		complexity.ScanInputs = scanInputs
+		complexity.FileSelectionFingerprint = scanScope.Fingerprint
+		complexity.ScanInputs = scanScope.Inputs
 		response.Complexity = &complexity
 	}
 

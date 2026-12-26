@@ -206,6 +206,17 @@ directory = "reports"
 
 > ⚙️ Run `pyscn init` to generate a full configuration file with all available options
 
+### Analyze a source package named `build`
+
+The default directory walk skips `build`, `dist`, `venv` and `env`. For a real Python package with one of these names, pass the directory directly, for example `pyscn analyze pkg/engine/build`. To include selected files in a project scan, add an explicit project-relative path to your configuration.
+
+```toml
+[analysis]
+include_patterns = ["**/*.py", "pkg/engine/build/builder.py"]
+```
+
+This includes only `builder.py` from that directory. To scan every Python file there, use `pkg/engine/build/**/*.py`. The path through the reserved directory must be literal. A leading `./` is fine, but `**/build/*.py` does not opt in. Each nested reserved directory needs its own explicit path. Exclusion patterns and recursion settings still apply.
+
 ---
 
 ## Documentation

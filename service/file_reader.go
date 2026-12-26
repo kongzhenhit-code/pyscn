@@ -91,6 +91,7 @@ func (f *FileReaderImpl) FileExists(path string) (bool, error) {
 // collectFromDirectory collects Python files from a directory
 func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, projectRoot string, selection domain.PythonFileSelection) ([]string, error) {
 	var files []string
+	named := selection.NamedDirectoryRules()
 
 	walkFunc := func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -111,9 +112,20 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 			return nil
 		}
 
-		// Skip common directories that shouldn't contain Python source files
+		// Honor a named source root. Only enter a reserved descendant
+		// through rules with a literal path to that exact directory.
 		if info.IsDir() && f.shouldSkipDirectory(info.Name()) {
-			return filepath.SkipDir
+			if !domain.IsOptInDirectory(info.Name()) {
+				return filepath.SkipDir
+			}
+			if path != dirPath {
+				children, err := f.collectNamedDirectory(path, projectRoot, named, selection.ExcludePatterns)
+				if err != nil {
+					return err
+				}
+				files = append(files, children...)
+				return filepath.SkipDir
+			}
 		}
 
 		// Check if it's a Python file
@@ -135,6 +147,25 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 	}
 
 	return files, nil
+}
+
+// Non-recursive walks have already pruned all descendants. Restrict this
+// subtree to the rules that explicitly named it, keeping every exclusion.
+func (f *FileReaderImpl) collectNamedDirectory(path, root string, named map[string][]string, exclude []string) ([]string, error) {
+	if len(named) == 0 {
+		return nil, nil
+	}
+	rel, err := analyzer.ProjectRelativePath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	if len(named[rel]) == 0 {
+		return nil, nil
+	}
+	return f.collectFromDirectory(path, true, root, domain.PythonFileSelection{
+		IncludePatterns: named[rel],
+		ExcludePatterns: exclude,
+	})
 }
 
 // MatchesPythonFileSelection reports whether path passes the selection's
@@ -163,6 +194,9 @@ func MatchesPythonFileSelection(projectRoot, path string, selection domain.Pytho
 
 // shouldSkipDirectory checks if a directory should be skipped entirely
 func (f *FileReaderImpl) shouldSkipDirectory(dirName string) bool {
+	if domain.IsOptInDirectory(dirName) {
+		return true
+	}
 	skipDirs := []string{
 		"__pycache__",
 		".git",
@@ -173,12 +207,8 @@ func (f *FileReaderImpl) shouldSkipDirectory(dirName string) bool {
 		".tox",
 		".pytest_cache",
 		".mypy_cache",
-		"venv",
-		"env",
 		".venv",
 		".env",
-		"build",
-		"dist",
 		"*.egg-info",
 	}
 

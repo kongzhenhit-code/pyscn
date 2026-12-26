@@ -119,3 +119,70 @@ func TestAnalyzeScanInputs(t *testing.T) {
 		require.Nil(t, scan("--config", "ci.toml", "main.py"))
 	}
 }
+
+func TestExplicitBuildSourceFingerprint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("build", 0755))
+	for _, path := range []string{"keep.py", "build/source.py", "build/extra.py", "requirements.txt"} {
+		require.NoError(t, os.WriteFile(path, []byte("def f(): return 1\n"), 0644))
+	}
+	scan := func(target string, want int) string {
+		t.Helper()
+		cmd := NewAnalyzeCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--select", "complexity", "--json", "-o", "-", target})
+		require.NoError(t, cmd.Execute())
+		var report struct {
+			Complexity struct {
+				Fingerprint string                   `json:"file_selection_fingerprint"`
+				Request     domain.ComplexityRequest `json:"request"`
+			} `json:"complexity"`
+		}
+		require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+		require.Len(t, report.Complexity.Request.Paths, want)
+		return report.Complexity.Fingerprint
+	}
+	base := scan(".", 1)
+	require.Regexp(t, "^v1:[0-9a-f]{64}$", base)
+	explicit := scan("build", 2)
+	require.Equal(t, "v2:"+base[3:], explicit)
+	require.Equal(t, explicit, scan("./build/", 2))
+	require.NoError(t, os.Chdir("build"))
+	require.Equal(t, explicit, scan(".", 2))
+	require.NoError(t, os.Chdir(".."))
+	configure := func(pattern string) {
+		settings := fmt.Sprintf("[analysis]\ninclude_patterns = [\"**/*.py\", %q]\n", pattern)
+		require.NoError(t, os.WriteFile(".pyscn.toml", []byte(settings), 0644))
+	}
+	configure("build/source.py")
+	named := scan(".", 2)
+	require.Regexp(t, "^v2:[0-9a-f]{64}$", named)
+	configure("./build/source.py")
+	require.Equal(t, named, scan(".", 2))
+	require.NoError(t, os.Remove("build/source.py"))
+	require.Equal(t, named, scan(".", 1))
+	configure("**/build/source.py")
+	require.Regexp(t, "^v1:[0-9a-f]{64}$", scan(".", 1))
+}
+
+func TestBuildNamedFileDoesNotOptIn(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"keep.py", "build", "requirements.txt"} {
+		require.NoError(t, os.WriteFile(name, []byte("pass\n"), 0644))
+	}
+	var out bytes.Buffer
+	cmd := NewAnalyzeCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--select", "complexity", "--json", "-o", "-", ".", "build"})
+	require.NoError(t, cmd.Execute())
+	var report struct {
+		Complexity struct {
+			Fingerprint string `json:"file_selection_fingerprint"`
+		} `json:"complexity"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+	require.Regexp(t, "^v1:", report.Complexity.Fingerprint)
+}
