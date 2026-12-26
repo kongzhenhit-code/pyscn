@@ -143,6 +143,13 @@ class Renames:
     pairs: list
     source_style: str = "native"
     target_style: str = "native"
+    moves: tuple = ()
+
+
+@dataclass(frozen=True)
+class Alignment:
+    files: dict
+    functions: list
 
 
 def rename_map(pairs):
@@ -160,10 +167,55 @@ def rename_map(pairs):
             raise ValueError("--rename 必须一一对应，旧路径和新路径各自不能重复")
         mapping[old] = new
         targets.add(new)
-    return mapping
+    moves = []
+    for source, old_name, target, new_name in paths.moves:
+        if not all(s.strip() and s.isprintable() for s in (source, old_name, target, new_name)):
+            raise ValueError("--move-function 路径和限定名不能为空或包含控制字符")
+        old = report_path(source, paths.source_style), old_name
+        new = report_path(target, paths.target_style), new_name
+        moves.append((old, new))
+    return Alignment(mapping, moves)
 
 
-def align_baseline(current, baseline, mapping):
+def align_baseline(current, baseline, alignment):
+    if alignment.files:
+        baseline = align_files(current, baseline, alignment.files)
+    if not alignment.functions:
+        return baseline
+
+    # Resolve the old endpoint in the original report, but check collisions
+    # in the namespace after file renames. Match a definition only once.
+    original, previous, present = {}, {}, {}
+    for key, fn in baseline.items():
+        original.setdefault((fn.path, fn.name), []).append(key)
+        previous.setdefault(key[:2], set()).add(key)
+    for key in current:
+        present.setdefault(key[:2], set()).add(key)
+    mapping, targets = {}, set()
+    for old, new in alignment.functions:
+        if len(original.get(old, ())) != 1 or len(present.get(new, ())) != 1:
+            raise ValueError(f"--move-function 两端必须各有且仅有一个定义，{old} → {new}")
+        (source,) = original[old]
+        (target,) = present[new]
+        if source[:2] == target[:2] or source in mapping or target in targets:
+            raise ValueError(f"--move-function 映射重复或位置未变，{old} → {new}")
+        if source[2:] != target[2:]:
+            raise ValueError(f"--move-function 定义角色不一致，{old} → {new}")
+        mapping[source] = target
+        targets.add(target)
+
+    # Swaps and chains must be complete. Otherwise a moved definition could
+    # hide a different function that still owns its source or destination.
+    for source, target in mapping.items():
+        if (
+            previous.get(target[:2], set()) - mapping.keys()
+            or present.get(source[:2], set()) - targets
+        ):
+            raise ValueError(f"--move-function 与未映射函数冲突，{source[:2]} → {target[:2]}")
+    return {mapping.get(key, key): fn for key, fn in baseline.items()}
+
+
+def align_files(current, baseline, mapping):
     # Apply all pairs simultaneously: a swap is valid, an implicit collision
     # with an unmapped file is not. Keep original locations for the report.
     before = {fn.path for fn in baseline.values()}
@@ -205,8 +257,9 @@ def format_entry(i, fn, old, comparing):
         label += " · 基线未见"
     location = f"{fn.path}:{fn.line}  {fn.name}".replace("`", "ˋ")
     origin = ""
-    if old and old.path != fn.path:
-        origin = f"   原位置 `{old.path.replace('`', 'ˋ')}:{old.line}`。\n"
+    if old and (old.path, old.name) != (fn.path, fn.name):
+        name = f"  `{old.name.replace('`', 'ˋ')}`" if old.name != fn.name else ""
+        origin = f"   原位置 `{old.path.replace('`', 'ˋ')}:{old.line}`{name}。\n"
     return (
         f"{i}. **{label}**  `{location}`\n"
         f"{origin}"
@@ -262,6 +315,13 @@ def main(argv=None):
         "--baseline-path-style", choices=PATH_STYLES, help="基线报告中的路径风格，默认 native"
     )
     parser.add_argument(
+        "--move-function",
+        action="append",
+        nargs=4,
+        metavar=("OLD_FILE", "OLD_NAME", "NEW_FILE", "NEW_NAME"),
+        help="按两份报告中的文件路径和函数限定名跟踪移动或改名，可重复使用",
+    )
+    parser.add_argument(
         "--rename",
         action="append",
         nargs=2,
@@ -278,6 +338,8 @@ def main(argv=None):
         parser.error("--report-path-style 需要同时指定 --report")
     if args.baseline_path_style and not args.baseline:
         parser.error("--baseline-path-style 需要同时指定 --baseline")
+    if args.move_function and not args.baseline:
+        parser.error("--move-function 需要同时指定 --baseline")
     before = args.baseline_path_style or "native"
     after = args.report_path_style or "native"
     # Once either side requests a portable comparison, use the same output
@@ -286,8 +348,8 @@ def main(argv=None):
         native = "windows" if os.name == "nt" else "posix"
         before = native if before == "native" else before
         after = native if after == "native" else after
-    if args.rename:
-        args.rename = Renames(args.rename, before, after)
+    if args.rename or args.move_function:
+        args.rename = Renames(args.rename or [], before, after, tuple(args.move_function or ()))
     return run_review(
         parser,
         args,

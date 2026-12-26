@@ -46,6 +46,20 @@ python3 quality_agent/review.py --report after.json --report-path-style posix \
 
 schema 2 没有记录扫描平台。POSIX 文件名中的反斜杠是普通字符，只有 Windows 风格才将它作为分隔符。选择跨平台比较后，报告中的目录分隔符统一显示为 `/`，大小写保持不变。若同一份报告里的两条不同文件路径因此发生冲突，评审会返回 2。请使用同一项目根目录下的相对路径，工具不会推断盘符、挂载点或目录前缀的对应关系。
 
+## 跟踪函数改名和拆分文件
+
+将部分函数移出文件后，可用 `--move-function` 指出旧文件、旧限定名、新文件和新限定名。以下示例中，`service.py` 保留了其他函数。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --move-function service.py _load storage.py load \
+  --move-function service.py OldReader.read reader.py Reader.read
+```
+
+同文件改名时，两边填写同一路径。先对照源码确认函数身份，工具不会推断实现是否等价。指标没有上升的已映射函数不再列为新增。指标上升时会保留原位置和改名前的限定名。
+
+使用报告原始路径和完整限定名，路径风格与各自报告一致。同时使用 `--rename` 时，工具会先应用整文件映射，再检查函数位置冲突。交换名称或连续改名要一次给齐映射。若任一端缺失、有多条同名定义，或与未映射函数冲突，比较会报错。未显式映射的函数沿用原有匹配规则。
+
 ## 文件改名后继续比较
 
 例如，把 `src/old.py` 移到 `src/new.py` 后，只要函数的限定名保持不变，就可以把旧指标带到新路径。使用两份现成报告时运行以下命令。
