@@ -112,6 +112,11 @@ RISK_THRESHOLDS = (
 def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
     values = {}
+    if "cyclomatic_revision" in section:
+        revision = section["cyclomatic_revision"]
+        if type(revision) is not int or revision < 1:
+            raise ReportError("complexity.cyclomatic_revision 必须是正整数")
+        values["cyclomatic_revision"] = revision
     if "scan_inputs" in section:
         values["scan_inputs"] = scan_inputs(section["scan_inputs"])
     if "file_selection_fingerprint" in section:
@@ -239,6 +244,15 @@ def check_settings(current, baseline, renames=()):
     if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
         return
     before, after = baseline.settings, current.settings
+    # Both unmarked reports stay readable. A missing marker cannot be assumed
+    # to use the same counting rules as an explicitly versioned analyzer.
+    rule = "cyclomatic_revision"
+    if before.get(rule) != after.get(rule):
+        old, new = before.get(rule, "未标记"), after.get(rule, "未标记")
+        raise ReportError(
+            f"无法确认两份报告的圈复杂度计数规则一致，{rule} {old} → {new}。"
+            "请用同一版本的 pyscn 重新扫描两个版本的代码"
+        )
     if "scan_inputs" in before and "scan_inputs" in after:
         alignment = rename_map(renames) if renames else {}
         check_inputs(before["scan_inputs"], after["scan_inputs"], alignment)

@@ -1,4 +1,4 @@
-"""Compare explicit recursion settings and the thresholds used by AssessRiskLevel."""
+"""Compare the counting rules, recursion settings and thresholds used in risk reviews."""
 
 import io
 import json
@@ -38,6 +38,38 @@ class ThresholdTests(unittest.TestCase):
             self.assertEqual(scan.call_count, int(directory))
             self.assertEqual(error.getvalue(), "")
             return output.getvalue()
+
+    def test_different_or_partially_known_counting_rules_require_a_rescan(self):
+        old = report(function("fee", 9, risk="low"))
+        new = report(function("fee", 20), cyclomatic_revision=2)
+        future = report(function("fee", 21), cyclomatic_revision=3)
+        for first, second in ((old, new), (new, old), (new, future), (future, new)):
+            for directory in (False, True):
+                with self.subTest(first=first, second=second, directory=directory):
+                    message = self.compare(first, second, directory=directory)
+                    self.assertIn("cyclomatic_revision", message)
+                    self.assertIn("重新扫描", message)
+
+    def test_revision_checked_before_rename_or_filtering(self):
+        old = report(cyclomatic_revision=2)
+        new = report(cyclomatic_revision=3)
+        self.assertIn("2 → 3", self.compare(old, new, "--rename", "a.py", "b.py"))
+        self.assertIn("未标记 → 2", self.compare(report(), old))
+
+    def test_same_or_both_unmarked_counting_rules_preserve_comparisons(self):
+        for metadata in ({}, {"cyclomatic_revision": 2}, {"cyclomatic_revision": 3}):
+            before = report(function("fee", 20), version="dev", **metadata)
+            after = report(function("fee", 21), version="release", **metadata)
+            self.assertIn("20 → 21", self.compare(before, after))
+            self.assertIn("共 0 个", self.compare(before, before))
+
+    def test_invalid_revision_cannot_be_read_as_an_unmarked_report(self):
+        for value in (None, 0, -1, True, False, 2.0, "2", [], {}):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(review.ReportError, "cyclomatic_revision"),
+            ):
+                review.parse_report(report(cyclomatic_revision=value))
 
     def test_drift_is_rejected_before_filtering_low_risk_rows(self):
         for key, old, new in (
