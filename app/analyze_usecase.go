@@ -569,6 +569,14 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 		return result, fmt.Errorf("build analysis response: %w", err)
 	}
 
+	// The snapshot request already contains selected files, not the rules
+	// supplied to CollectPythonFiles. Keep those rules out of public output.
+	if response.Complexity != nil {
+		complexity := *response.Complexity
+		complexity.FileSelectionFingerprint = executionCfg.PythonFileSelection().Fingerprint()
+		response.Complexity = &complexity
+	}
+
 	if len(response.Failures) > 0 {
 		return result, newAnalysisRunError(tasks, response.Failures)
 	}

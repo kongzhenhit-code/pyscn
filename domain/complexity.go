@@ -337,6 +337,9 @@ type ComplexityResponse struct {
 	Version     string             `json:"version" yaml:"version"`
 	Config      interface{}        `json:"config" yaml:"config"` // Configuration used for analysis
 	Request     *ComplexityRequest `json:"request,omitempty"`    // Merged configuration request
+	// FileSelectionFingerprint identifies the effective include/exclude rules
+	// used before snapshot construction. Absent when that policy is unknown.
+	FileSelectionFingerprint string `json:"file_selection_fingerprint,omitempty" yaml:"file_selection_fingerprint,omitempty"`
 }
 
 // ReportedScopes returns the complete visible execution-scope population in
