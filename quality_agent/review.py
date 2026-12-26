@@ -93,17 +93,23 @@ def parse_report(raw):
                 continue
             if row["scope_kind"] != "function":
                 raise ReportError("未知作用域")
-            functions.append(parse_function(row))
+            is_overload = row.get("is_overload", False)
+            if not isinstance(is_overload, bool):
+                raise ReportError("is_overload 必须是布尔值")
+            functions.append((parse_function(row), is_overload))
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
+    # Only explicit overloads get a separate sequence. Legacy reports keep
+    # the original ordering, even for short, low-complexity definitions.
     seen = Counter()
     result = {}
-    for fn in sorted(functions, key=lambda f: f.line):
-        seen[fn.path, fn.name] += 1
-        result[fn.path, fn.name, seen[fn.path, fn.name]] = fn
+    for fn, is_overload in sorted(functions, key=lambda item: item[0].line):
+        identity = fn.path, fn.name, is_overload
+        seen[identity] += 1
+        result[(*identity, seen[identity])] = fn
     return result
 
 
@@ -137,8 +143,8 @@ def align_baseline(current, baseline, mapping):
     if conflicts:
         raise ValueError(f"--rename 与未映射文件冲突，{min(conflicts)}")
     return {
-        (mapping.get(path, path), name, occurrence): fn
-        for (path, name, occurrence), fn in baseline.items()
+        (mapping.get(path, path), name, is_overload, occurrence): fn
+        for (path, name, is_overload, occurrence), fn in baseline.items()
     }
 
 

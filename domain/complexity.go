@@ -149,6 +149,7 @@ type FunctionComplexity struct {
 	// Function identification
 	Name        string            `json:"name" yaml:"name"`
 	ScopeKind   AnalysisScopeKind `json:"scope_kind" yaml:"scope_kind"`
+	IsOverload  bool              `json:"is_overload,omitempty" yaml:"is_overload,omitempty"`
 	FilePath    string            `json:"file_path" yaml:"file_path"`
 	StartLine   int               `json:"start_line" yaml:"start_line"`
 	StartColumn int               `json:"start_column" yaml:"start_column"`

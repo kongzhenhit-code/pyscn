@@ -57,6 +57,58 @@ func TestNewComplexityService(t *testing.T) {
 	assert.NotNil(t, service.parser)
 }
 
+func TestComplexityService_OverloadSignatures(t *testing.T) {
+	filePath := t.TempDir() + "/signatures.py"
+	source := `from typing import overload
+import typing
+import typing_extensions
+
+@overload
+def read(x: int) -> int: ...
+@typing.overload
+def read(x: str) -> str: ...
+def read(x): return x
+
+class Reader:
+    @staticmethod
+    @typing_extensions.overload
+    async def read(x: int) -> int: ...
+    @staticmethod
+    async def read(x): return x
+
+@other.overload
+def other(x): ...
+@typing.overload()
+def factory(x): ...
+@typing().overload
+def dynamic(x): ...
+@overload
+class Example:
+    pass
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	// Preserve all declarations, implementations and the module scope.
+	require.Len(t, response.Functions, 9)
+	assert.Equal(t, len(response.Functions), response.Summary.TotalFunctions)
+	require.Len(t, response.ClassScopes, 2)
+	var signatures []int
+	for _, scopes := range [][]domain.FunctionComplexity{response.Functions, response.ClassScopes} {
+		for _, scope := range scopes {
+			encoded, err := json.Marshal(scope)
+			require.NoError(t, err)
+			if scope.IsOverload {
+				signatures = append(signatures, scope.StartLine)
+				assert.Contains(t, string(encoded), `"is_overload":true`)
+			} else {
+				assert.NotContains(t, string(encoded), `"is_overload"`)
+			}
+		}
+	}
+	assert.ElementsMatch(t, []int{6, 8, 14}, signatures)
+}
+
 func TestComplexityService_Analyze(t *testing.T) {
 	service := NewComplexityService()
 	ctx := context.Background()

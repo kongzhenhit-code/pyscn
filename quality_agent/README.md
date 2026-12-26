@@ -25,6 +25,8 @@ reports=$(mktemp -d)
 python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" --top 5
 ```
 
+若代码含类型重载，请用本仓库同一版本构建的 pyscn 重新扫描基线和当前代码。schema 2 报告会为显式使用 `@overload`、`@typing.overload` 或 `@typing_extensions.overload` 的函数写入 `is_overload: true`。声明仍计入总数，评审时与同名实现分别按源码顺序匹配，增删声明不会移动实现的序号。旧报告和别名装饰器没有标记，仍按普通同名定义处理，混用版本可能导致误报。
+
 已有两份 JSON 时无需安装 pyscn。
 
 ```sh

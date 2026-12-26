@@ -88,6 +88,52 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("12 → 16", output)
         self.assertNotIn("src/app.py:22", output)
 
+    def test_adding_or_removing_overloads_keeps_the_implementation_aligned(self):
+        def definitions(count, cc):
+            signatures = [
+                dict(function("Reader.read", 1, 0, 0, "low", line=2 * i + 2), is_overload=True)
+                for i in range(count)
+            ]
+            # Reports may list the implementation first when sorted by complexity.
+            return parse(function("Reader.read", cc, line=2 * count + 3), *signatures)
+
+        for before, after in ((2, 3), (3, 2), (2, 0), (0, 2)):
+            with self.subTest(before=before, after=after):
+                old = definitions(before, 19)
+                current = definitions(after, 19)
+                self.assertEqual(len(current), after + 1)
+                self.assertEqual(review.candidates(current, old), [])
+                self.assertEqual(review.candidates(definitions(after, 15), old), [])
+                output = review.review(definitions(after, 20), old)
+                self.assertIn("圈复杂度 19 → 20", output)
+                self.assertNotIn("· 基线未见", output)
+
+    def test_explicit_overloads_do_not_reorder_other_definitions_on_rename(self):
+        old = parse(function("read", 14, line=10), function("read", 12, line=20))
+        new = parse(
+            function("read", 13, line=30, path="new.py"),
+            dict(function("read", 1, 0, 0, "low", line=16, path="new.py"), is_overload=True),
+            function("read", 14, line=12, path="new.py"),
+        )
+        output = review.review(new, old, renames=[("src/app.py", "new.py")])
+        self.assertIn("圈复杂度 12 → 13", output)
+        self.assertIn("原位置 `src/app.py:20`", output)
+
+    def test_unmarked_definitions_keep_their_original_sequence(self):
+        old = parse(function("read", 12, line=8))
+        for marker in ({}, {"is_overload": False}):
+            with self.subTest(marker=marker):
+                short = function("read", 1, 0, 0, "low", line=1) | marker
+                current = parse(short, function("read", 12, line=8))
+                self.assertIn("· 基线未见", review.review(current, old))
+
+    def test_overload_metadata_and_metrics_are_validated(self):
+        for value in ("false", 1, None):
+            with self.subTest(value=value), self.assertRaisesRegex(review.ReportError, "is_overload"):
+                parse(dict(function("read"), is_overload=value))
+        with self.assertRaisesRegex(review.ReportError, "复杂度指标"):
+            parse(dict(function("read", -1, risk="low"), is_overload=True))
+
     def test_rename_preserves_qualified_names_and_definition_order(self):
         old = parse(
             function("Parser.read", 14, line=21),

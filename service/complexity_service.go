@@ -262,6 +262,7 @@ func (s *ComplexityServiceImpl) calculateScopeComplexities(filePath string, cfgs
 		scope := domain.FunctionComplexity{
 			Name:        functionName,
 			ScopeKind:   scopedCFG.Scope.Kind,
+			IsOverload:  result.IsOverload,
 			FilePath:    filePath,
 			StartLine:   result.StartLine,
 			StartColumn: result.StartCol,
