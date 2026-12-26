@@ -100,8 +100,9 @@ class ThresholdTests(unittest.TestCase):
 
     def test_invalid_depth_rule_is_rejected_even_on_its_own(self):
         for value in (None, 0, -1, True, False, 2.0, "2", [], {}):
-            with self.subTest(value=value), self.assertRaisesRegex(
-                review.ReportError, "nesting_revision"
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(review.ReportError, "nesting_revision"),
             ):
                 review.parse_report(report(cyclomatic_revision=3, nesting_revision=value))
 
@@ -221,6 +222,22 @@ class ThresholdTests(unittest.TestCase):
                 self.assertIn("共 0 个", self.compare(old, report(**after)))
                 self.assertIn("20 → 21", self.compare(old, report(function("cost", 21), **after)))
 
+    def test_explicit_directory_rules_need_matching_evidence(self):
+        current = report(function("fee", 21), file_selection_fingerprint="v2:" + "a" * 64)
+        matched = report(function("fee", 20), file_selection_fingerprint="v2:" + "a" * 64)
+        self.assertIn("20 → 21", self.compare(matched, current))
+        for previous in (
+            report(),
+            report(file_selection_fingerprint="v1:" + "a" * 64),
+            report(file_selection_fingerprint="v2:" + "b" * 64),
+        ):
+            for first, second in ((previous, current), (current, previous)):
+                for directory in (False, True):
+                    with self.subTest(previous=previous, first=first, directory=directory):
+                        message = self.compare(first, second, directory=directory)
+                        self.assertIn("文件筛选", message)
+                        self.assertIn("重新扫描", message)
+
     def test_reject_invalid_or_unknown_selection_fingerprints(self):
         for bad in (
             False,
@@ -229,7 +246,8 @@ class ThresholdTests(unittest.TestCase):
             {},
             [],
             "",
-            "v2:" + "a" * 64,
+            "v3:" + "a" * 64,
+            "v2:" + "g" * 64,
             "v1:" + "A" * 64,
             "a" * 64,
             "v1:" + "a" * 63,

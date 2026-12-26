@@ -136,7 +136,7 @@ def comparison_settings(section):
         fingerprint = section["file_selection_fingerprint"]
         if (
             not isinstance(fingerprint, str)
-            or not fingerprint.startswith("v1:")
+            or not fingerprint.startswith(("v1:", "v2:"))
             or len(fingerprint) != 67
             or any(c not in "0123456789abcdef" for c in fingerprint[3:])
         ):
@@ -273,7 +273,12 @@ def check_settings(current, baseline, renames=()):
         alignment = rename_map(renames) if renames else {}
         check_inputs(before["scan_inputs"], after["scan_inputs"], alignment)
     scope = "file_selection_fingerprint"
-    if scope in before and scope in after and before[scope] != after[scope]:
+    # Version 2 enables explicit source directories that older scans may silently skip.
+    old_scope, new_scope = before.get(scope, ""), after.get(scope, "")
+    known_pair = scope in before and scope in after
+    if old_scope != new_scope and (
+        known_pair or old_scope.startswith("v2:") or new_scope.startswith("v2:")
+    ):
         raise ReportError(
             "基线与当前报告的文件筛选规则不同，请用相同的包含和排除规则重新扫描两个版本"
         )
