@@ -41,4 +41,5 @@ func TestComplexityOmitsUnknownFileSelection(t *testing.T) {
 	raw, err := json.Marshal(legacy)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "file_selection_fingerprint")
+	require.NotContains(t, string(raw), "scan_inputs")
 }

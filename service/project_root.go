@@ -23,16 +23,24 @@ var projectRootMarkers = []string{"setup.py", "pyproject.toml", "setup.cfg", ".g
 // any marker the root is the directory holding the analyzed top-level package
 // when there is one, and the config directory otherwise.
 func FindProjectRoot(paths []string) string {
+	root, _ := findProjectRoot(paths)
+	return root
+}
+
+// The second result distinguishes a configured or marked root from a
+// fallback inferred from the inputs themselves. In the latter case scanning
+// "." and scanning "src" can each silently choose their own directory as ".".
+func findProjectRoot(paths []string) (string, bool) {
 	target := commonAnalysisParent(paths)
 	if target == "" {
 		cwd, _ := os.Getwd()
-		return cwd
+		return cwd, false
 	}
 
 	configDir := ""
 	if configPath := discoverConfigFile(target); configPath != "" {
 		if cfg, err := config.NewTomlConfigLoader().LoadConfig(configPath); err == nil && cfg.ProjectRoot != "" {
-			return cfg.ProjectRoot
+			return cfg.ProjectRoot, true
 		}
 		if absConfigPath, err := filepath.Abs(configPath); err == nil {
 			configDir = filepath.Dir(absConfigPath)
@@ -46,7 +54,7 @@ func FindProjectRoot(paths []string) string {
 		// __init__.py is still the root unless its sources import it as a
 		// package (issue #885).
 		if hasProjectMarker(dir) && (!isPythonPackage(dir) || isRepositoryImportRoot(dir)) {
-			return dir
+			return dir, true
 		}
 		if dir == configDir || filepath.Dir(dir) == dir {
 			break
@@ -55,9 +63,11 @@ func FindProjectRoot(paths []string) string {
 
 	importRoot := packageContainer(target, configDir)
 	if configDir == "" || holdsTopLevelPackage(importRoot) {
-		return importRoot
+		// A package container is independently anchored only if it
+		// coincides with the directory of the discovered configuration.
+		return importRoot, importRoot == configDir
 	}
-	return configDir
+	return configDir, true
 }
 
 // packageContainer climbs out of the package tree holding dir: a project root

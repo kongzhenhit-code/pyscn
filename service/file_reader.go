@@ -20,11 +20,12 @@ func NewFileReader() *FileReaderImpl {
 
 // CollectPythonFiles recursively finds all Python files in the given paths
 func (f *FileReaderImpl) CollectPythonFiles(paths []string, recursive bool, includePatterns, excludePatterns []string) ([]string, error) {
-
-	var files []string
 	selection := domain.PythonFileSelection{IncludePatterns: includePatterns, ExcludePatterns: excludePatterns}
-	projectRoot := FindProjectRoot(paths)
+	return f.collectPythonFiles(paths, recursive, selection, FindProjectRoot(paths), nil)
+}
 
+func (f *FileReaderImpl) collectPythonFiles(paths []string, recursive bool, selection domain.PythonFileSelection, projectRoot string, inputs *scanInputCollector) ([]string, error) {
+	var files []string
 	for _, path := range paths {
 		// Check if path exists
 		info, err := os.Stat(path)
@@ -32,6 +33,7 @@ func (f *FileReaderImpl) CollectPythonFiles(paths []string, recursive bool, incl
 			return nil, domain.NewFileNotFoundError(path, err)
 		}
 
+		selectedFile := false
 		if info.IsDir() {
 			// Process directory
 			dirFiles, err := f.collectFromDirectory(path, recursive, projectRoot, selection)
@@ -40,17 +42,19 @@ func (f *FileReaderImpl) CollectPythonFiles(paths []string, recursive bool, incl
 			}
 			files = append(files, dirFiles...)
 		} else {
-			// Process single file
 			if !f.IsValidPythonFile(path) {
 				continue
 			}
-			included, err := MatchesPythonFileSelection(projectRoot, path, selection)
+			selectedFile, err = MatchesPythonFileSelection(projectRoot, path, selection)
 			if err != nil {
 				return nil, err
 			}
-			if included {
+			if selectedFile {
 				files = append(files, path)
 			}
+		}
+		if inputs != nil {
+			inputs.add(path, info.IsDir(), selectedFile)
 		}
 	}
 

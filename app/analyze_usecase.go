@@ -456,11 +456,8 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	}
 
 	// Validate and collect files using configured patterns
-	analysisFiles, err := uc.fileReader.CollectPythonFiles(
-		paths,
-		executionCfg.Recursive,
-		executionCfg.IncludePatterns,
-		executionCfg.ExcludePatterns,
+	analysisFiles, scanInputs, err := service.CollectPythonFilesWithInputs(
+		uc.fileReader, paths, executionCfg.Recursive, executionCfg.PythonFileSelection(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect Python files: %w", err)
@@ -574,6 +571,7 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	if response.Complexity != nil {
 		complexity := *response.Complexity
 		complexity.FileSelectionFingerprint = executionCfg.PythonFileSelection().Fingerprint()
+		complexity.ScanInputs = scanInputs
 		response.Complexity = &complexity
 	}
 
