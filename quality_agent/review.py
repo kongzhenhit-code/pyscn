@@ -109,14 +109,27 @@ RISK_THRESHOLDS = (
 )
 
 
+COUNTING_RULES = {
+    "cyclomatic_revision": "圈复杂度",
+    "nesting_revision": "嵌套深度",
+}
+
+
+def counting_revisions(section):
+    revisions = {}
+    for key in COUNTING_RULES:
+        if key not in section:
+            continue
+        value = section[key]
+        if type(value) is not int or value < 1:
+            raise ReportError(f"complexity.{key} 必须是正整数")
+        revisions[key] = value
+    return revisions
+
+
 def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
-    values = {}
-    if "cyclomatic_revision" in section:
-        revision = section["cyclomatic_revision"]
-        if type(revision) is not int or revision < 1:
-            raise ReportError("complexity.cyclomatic_revision 必须是正整数")
-        values["cyclomatic_revision"] = revision
+    values = counting_revisions(section)
     if "scan_inputs" in section:
         values["scan_inputs"] = scan_inputs(section["scan_inputs"])
     if "file_selection_fingerprint" in section:
@@ -240,19 +253,22 @@ def check_inputs(before, after, alignment):
         raise ReportError(error)
 
 
+def check_counting_rules(before, after):
+    # Each metric can evolve independently. Keep pairs of unmarked legacy reports readable.
+    for key, name in COUNTING_RULES.items():
+        if before.get(key) != after.get(key):
+            old, new = before.get(key, "未标记"), after.get(key, "未标记")
+            raise ReportError(
+                f"无法确认两份报告的{name}计数规则一致，{key} {old} → {new}。"
+                "请用同一版本的 pyscn 重新扫描两个版本的代码"
+            )
+
+
 def check_settings(current, baseline, renames=()):
     if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
         return
     before, after = baseline.settings, current.settings
-    # Both unmarked reports stay readable. A missing marker cannot be assumed
-    # to use the same counting rules as an explicitly versioned analyzer.
-    rule = "cyclomatic_revision"
-    if before.get(rule) != after.get(rule):
-        old, new = before.get(rule, "未标记"), after.get(rule, "未标记")
-        raise ReportError(
-            f"无法确认两份报告的圈复杂度计数规则一致，{rule} {old} → {new}。"
-            "请用同一版本的 pyscn 重新扫描两个版本的代码"
-        )
+    check_counting_rules(before, after)
     if "scan_inputs" in before and "scan_inputs" in after:
         alignment = rename_map(renames) if renames else {}
         check_inputs(before["scan_inputs"], after["scan_inputs"], alignment)

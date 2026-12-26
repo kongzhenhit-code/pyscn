@@ -71,6 +71,40 @@ class ThresholdTests(unittest.TestCase):
             ):
                 review.parse_report(report(cyclomatic_revision=value))
 
+    def test_nesting_changes_require_their_own_rescan_even_with_the_same_cc_rule(self):
+        old = report(function("rows", cc=4, depth=0, risk="low"), cyclomatic_revision=3)
+        new = report(function("rows", cc=4, depth=2), cyclomatic_revision=3, nesting_revision=2)
+        future = report(function("rows", cc=4, depth=3), cyclomatic_revision=3, nesting_revision=3)
+        for first, second in ((old, new), (new, old), (new, future), (future, new)):
+            for directory in (False, True):
+                with self.subTest(first=first, second=second, directory=directory):
+                    message = self.compare(first, second, directory=directory)
+                    self.assertIn("nesting_revision", message)
+                    self.assertIn("嵌套深度", message)
+                    self.assertIn("重新扫描", message)
+
+    def test_nesting_revision_alone_is_checked_before_filtering_and_rename(self):
+        empty = report(nesting_revision=2)
+        self.assertIn("未标记 → 2", self.compare(report(), empty, "--rename", "a.py", "b.py"))
+        self.assertIn("2 → 3", self.compare(empty, report(nesting_revision=3)))
+        self.assertIn("共 0 个", self.compare(empty, empty))
+
+    def test_matching_nesting_rules_keep_real_regressions_and_do_not_mask_cc_drift(self):
+        def rows(depth, cc_revision):
+            return report(
+                function("rows", depth=depth), cyclomatic_revision=cc_revision, nesting_revision=2
+            )
+
+        self.assertIn("2 → 3", self.compare(rows(2, 3), rows(3, 3)))
+        self.assertIn("cyclomatic_revision", self.compare(rows(2, 3), rows(3, 4)))
+
+    def test_invalid_depth_rule_is_rejected_even_on_its_own(self):
+        for value in (None, 0, -1, True, False, 2.0, "2", [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                review.ReportError, "nesting_revision"
+            ):
+                review.parse_report(report(cyclomatic_revision=3, nesting_revision=value))
+
     def test_drift_is_rejected_before_filtering_low_risk_rows(self):
         for key, old, new in (
             ("low_threshold", 9, 11),
