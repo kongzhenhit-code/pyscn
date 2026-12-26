@@ -3,6 +3,8 @@ package analyzer
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCFGBuilderComprehensions(t *testing.T) {
@@ -473,4 +475,42 @@ print(result)
 			t.Error("Missing comprehension body")
 		}
 	})
+}
+
+func TestComprehensionFilterChain(t *testing.T) {
+	ast := parseSource(t, "out = [y for x in xs if a if b if c for y in ys if d if e]")
+	cfg, err := NewCFGBuilder().Build(ast)
+	require.NoError(t, err)
+	successor := func(block *BasicBlock, kind EdgeType) *BasicBlock {
+		t.Helper()
+		for _, edge := range block.Successors {
+			if edge.Type == kind {
+				return edge.To
+			}
+		}
+		t.Fatalf("missing edge %v from %s", kind, block.Label)
+		return nil
+	}
+	expected := map[string][]string{"xs": {"a", "b", "c"}, "ys": {"d", "e"}}
+	for _, header := range cfg.Blocks {
+		if blockBaseLabel(header) != LabelCompHeader {
+			continue
+		}
+		name := requirePythonNode(t, header.Statements[0]).Name
+		require.Contains(t, expected, name)
+		body := successor(header, EdgeCondTrue)
+		next := successor(body, EdgeNormal)
+		for _, want := range expected[name] {
+			require.Equal(t, LabelCompFilter, blockBaseLabel(next))
+			require.Len(t, next.Statements, 1)
+			require.Equal(t, want, requirePythonNode(t, next.Statements[0]).Name)
+			require.Len(t, next.Successors, 2)
+			require.Same(t, header, successor(next, EdgeCondFalse))
+			next = successor(next, EdgeCondTrue)
+		}
+		require.Equal(t, LabelCompAppend, blockBaseLabel(next))
+		require.Same(t, header, successor(next, EdgeLoop))
+		delete(expected, name)
+	}
+	require.Empty(t, expected)
 }

@@ -244,6 +244,15 @@ The following table maps Python syntax to how it affects the complexity count:
 | `raise` | `EdgeException` to handlers/exit | 0 (terminates path) |
 | Comprehension (`[x for ...]`) | Implicit loop in CFG only when it is the direct value of a statement | +1 per `for` clause; +1 per `if` filter, counted from the AST wherever it appears (call arguments, loop iterables, conditions, nested comprehensions, lambda bodies) |
 
+For example, this function has cyclomatic complexity 4. The base path, one loop and two successive filters each contribute one.
+
+```python
+def available(orders):
+    return [order for order in orders if order.paid if order.in_stock]
+```
+
+A conditional expression or another comprehension in either filter contributes its own decisions. Earlier reports could omit all but the final filter on each loop. When comparing revisions, rescan both versions with the same analyzer so this counting change does not appear as a regression in unchanged Python code.
+
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
 
 ### Nesting Depth

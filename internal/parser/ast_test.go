@@ -3,6 +3,8 @@ package parser
 import (
 	"context"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestASTBuilder(t *testing.T) {
@@ -852,6 +854,34 @@ func TestComprehensionIteratorAndTargetFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestComprehensionFilterTraversal(t *testing.T) {
+	const source = `[x for x in xs if first if # check another condition
+    second if third for y in ys if fourth if fifth]`
+	result, err := New().Parse(context.Background(), []byte(source))
+	require.NoError(t, err)
+	original := result.AST.FindByType(NodeComprehension)
+	for _, tree := range []*Node{result.AST, result.AST.Copy(), CloneNode(result.AST)} {
+		clauses := tree.FindByType(NodeComprehension)
+		require.Len(t, clauses, 2)
+		for i, want := range [][]string{{"x", "first", "second", "third", "xs"}, {"y", "fourth", "fifth", "ys"}} {
+			clause := clauses[i]
+			require.Equal(t, want, collectNameLeaves(clause))
+			children := clause.GetChildren()
+			require.Len(t, children, len(want))
+			filters := clause.ComprehensionFilters()
+			require.Len(t, filters, len(want)-2)
+			require.Same(t, clause.Test, filters[len(filters)-1])
+			for j, filter := range filters {
+				require.Same(t, filter, children[j+1])
+				require.Same(t, clause, filter.Parent)
+				if tree != result.AST {
+					require.NotSame(t, original[i].ComprehensionFilters()[j], filter)
+				}
+			}
+		}
 	}
 }
 

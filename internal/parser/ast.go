@@ -1,6 +1,9 @@
 package parser
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // NodeType represents the type of AST node
 type NodeType string
@@ -220,6 +223,16 @@ func (n *Node) AddToBody(node *Node) {
 	}
 }
 
+// ComprehensionFilters returns a for clause's filters in source order.
+// Test retains the last filter for compatibility. Children holds earlier
+// filters only, so ordinary traversal and deep copies see each one once.
+func (n *Node) ComprehensionFilters() []*Node {
+	if n.Type != NodeComprehension || n.Test == nil {
+		return nil
+	}
+	return slices.Concat(n.Children, []*Node{n.Test})
+}
+
 // BodyChildFilter decides whether a body child should be skipped while walking
 // a node's canonical children.
 type BodyChildFilter func(parent, bodyNode *Node, bodyIndex int) bool
@@ -256,11 +269,18 @@ func OrderedChildren(node *Node, skipBodyNode BodyChildFilter) []*Node {
 		}
 	}
 
-	appendNodes(node.Children)
+	// Keep a comprehension's earlier filters next to its final Test,
+	// following Targets as in a single-filter clause.
+	if node.Type != NodeComprehension {
+		appendNodes(node.Children)
+	}
 	appendNodes(node.Decorator)
 	appendNodes(node.Bases)
 	appendNodes(node.Args)
 	appendNodes(node.Targets)
+	if node.Type == NodeComprehension {
+		appendNodes(node.Children)
+	}
 	appendNode(node.Test)
 	appendNode(node.Iter)
 	appendNode(node.Left)

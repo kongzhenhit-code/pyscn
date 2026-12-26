@@ -1336,7 +1336,9 @@ func (b *ASTBuilder) buildComprehension(tsNode *sitter.Node, node *Node) {
 			// Extract the condition expression
 			for j := 0; j < int(child.ChildCount()); j++ {
 				subChild := child.Child(j)
-				if subChild != nil && subChild.Type() != "if" {
+				if subChild != nil && subChild.Type() != "if" && !b.isTrivia(subChild) {
+					// Each successive filter belongs to the most recent for.
+					currentComp.AddChild(currentComp.Test)
 					currentComp.Test = b.buildNode(subChild)
 					break
 				}

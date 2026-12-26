@@ -1362,46 +1362,28 @@ func (b *CFGBuilder) processComprehension(node *parser.Node) {
 			// Connect header to body (has more elements)
 			b.cfg.ConnectBlocks(headerBlock, bodyBlock, EdgeCondTrue)
 
-			// Check if there's a filter condition
-			if child.Test != nil {
-				// Create filter block
-				filterBlock := b.createBlock(LabelCompFilter)
-				b.cfg.ConnectBlocks(bodyBlock, filterBlock, EdgeNormal)
-
-				// Add filter test
-				filterBlock.AddStatement(child.Test)
-
-				// Create append block for when filter passes
-				appendBlock := b.createBlock(LabelCompAppend)
-				b.cfg.ConnectBlocks(filterBlock, appendBlock, EdgeCondTrue)
-
-				// Filter false goes back to loop header (skip this element)
-				b.cfg.ConnectBlocks(filterBlock, headerBlock, EdgeCondFalse)
-
-				// Process element generation/transformation
-				if node.Value != nil {
-					if valueNode, ok := node.Value.(*parser.Node); ok {
-						appendBlock.AddStatement(valueNode)
-					}
-				}
-
-				// Loop back to header from append
-				b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
-			} else {
-				// No filter - process element directly in body
-				if node.Value != nil {
-					if valueNode, ok := node.Value.(*parser.Node); ok {
-						bodyBlock.AddStatement(valueNode)
-					}
-				}
-
-				// Create append block
-				appendBlock := b.createBlock(LabelCompAppend)
-				b.cfg.ConnectBlocks(bodyBlock, appendBlock, EdgeNormal)
-
-				// Loop back to header
-				b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
+			// Each filter short-circuits back to its own iterator. Only the
+			// final true edge reaches the element expression.
+			tail := bodyBlock
+			edge := EdgeNormal
+			for _, test := range child.ComprehensionFilters() {
+				filter := b.createBlock(LabelCompFilter)
+				filter.AddStatement(test)
+				b.cfg.ConnectBlocks(tail, filter, edge)
+				b.cfg.ConnectBlocks(filter, headerBlock, EdgeCondFalse)
+				tail, edge = filter, EdgeCondTrue
 			}
+
+			appendBlock := b.createBlock(LabelCompAppend)
+			b.cfg.ConnectBlocks(tail, appendBlock, edge)
+			if value, ok := node.Value.(*parser.Node); ok {
+				if tail == bodyBlock {
+					bodyBlock.AddStatement(value)
+				} else {
+					appendBlock.AddStatement(value)
+				}
+			}
+			b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
 
 			// When iterator is exhausted, exit this comprehension level
 			// For nested comprehensions, this continues to next level
