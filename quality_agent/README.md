@@ -33,6 +33,19 @@ python3 quality_agent/review.py --report after.json --baseline before.json
 
 只列出当前为中高风险、且基线未见或任一指标上升的函数。按相对路径、函数限定名和同名函数在文件中的顺序匹配。改名、移动文件或调整同名定义顺序可能改变匹配结果。“基线未见”不代表一定是新代码。分析失败、存在解析诊断或报告不完整时退出码为 2。成功生成报告时为 0，即使列出了建议。
 
+## 在不同系统之间比较报告
+
+如果基线由 Windows 扫描，当前报告来自 Linux 或 macOS，按生成报告时使用的路径风格分别指定参数。
+
+```sh
+python3 quality_agent/review.py --report after.json --report-path-style posix \
+  --baseline before.json --baseline-path-style windows
+```
+
+此时基线中的 `src\app.py` 和当前报告中的 `src/app.py` 可以匹配。两个选项分别接受 `native`、`windows`、`posix`，省略时按运行评审的系统解释。直接扫描目录时只需指定基线的风格。报告文件本身的路径仍按本机规则读取。
+
+schema 2 没有记录扫描平台。POSIX 文件名中的反斜杠是普通字符，只有 Windows 风格才将它作为分隔符。选择跨平台比较后，报告中的目录分隔符统一显示为 `/`，大小写保持不变。若同一份报告里的两条不同文件路径因此发生冲突，评审会返回 2。请使用同一项目根目录下的相对路径，工具不会推断盘符、挂载点或目录前缀的对应关系。
+
 ## 文件改名后继续比较
 
 例如，把 `src/old.py` 移到 `src/new.py` 后，只要函数的限定名保持不变，就可以把旧指标带到新路径。使用两份现成报告时运行以下命令。
@@ -43,6 +56,8 @@ python3 quality_agent/review.py --report after.json --baseline before.json \
 ```
 
 也可以用目录替换 `--report after.json`，并为其他文件重复传入 `--rename 旧路径 新路径`。使用报告中的相对路径。在 Git 工作区中可先用 `git diff --name-status --find-renames --diff-filter=R BASE HEAD` 核对文件路径。[Git 的改名检测](https://git-scm.com/docs/git-diff)依据相似度推断，工具只采用显式传入的映射。
+
+改名时旧路径遵循基线风格，新路径遵循当前报告风格。例如在上面的跨平台命令后添加 `--rename 'src\old.py' src/new.py`。若只有分隔符不同，无需添加改名映射。
 
 仅改路径、指标不变的函数会从增量清单消失。若指标上升，清单会同时展示原位置、新位置和变化值。每条路径在对应报告中都必须有函数记录，映射必须一一对应。交换路径时需同时提供两个方向。遇到目标冲突或缺少文件记录时，工具会拒绝比较并指出问题。函数改名或同名定义顺序改变仍需人工确认。
 

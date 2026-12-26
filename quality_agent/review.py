@@ -1,12 +1,40 @@
 """Read-only, local Python quality review for pyscn analyze (schema 2)."""
 
 import argparse
+import functools
 import json
+import ntpath
 import os
+import posixpath
 import subprocess
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+
+PATH_STYLES = ("native", "posix", "windows")
+
+
+def report_path(path, style):
+    """Interpret separators at the source, without consulting the local filesystem."""
+    if not isinstance(path, str) or not path.strip() or not path.isprintable():
+        raise ValueError("文件路径不能为空或包含控制字符")
+    if style == "native":
+        return os.path.normpath(path)
+    if style == "posix":
+        return posixpath.normpath(path)
+    if style == "windows":
+        return ntpath.normpath(path).replace("\\", "/")
+    raise ValueError(f"未知路径风格，{style}")
+
+
+def record_path(original, path_style, sources):
+    path = report_path(original, path_style)
+    previous = sources.setdefault(path, original)
+    # A leading ./ is harmless on both platforms. Distinct POSIX spellings
+    # must not become occurrences of one file when interpreting Windows paths.
+    if previous != original and posixpath.normpath(previous) != posixpath.normpath(original):
+        raise ReportError(f"路径冲突，{previous!r} 和 {original!r} 均指向 {path!r}")
+    return path
 
 
 @dataclass(frozen=True)
@@ -53,7 +81,7 @@ def parse_function(row):
         raise ValueError("函数行号或风险等级无效")
     if any(type(v) is not int or v < 0 for v in values):
         raise ValueError("复杂度指标必须是非负整数")
-    return Function(os.path.normpath(path), name, line, risk, *values)
+    return Function(path, name, line, risk, *values)
 
 
 class ReportError(ValueError):
@@ -85,10 +113,13 @@ def function_rows(data):
     return rows
 
 
-def parse_report(raw):
+def parse_report(raw, *, path_style="native"):
     functions = []
+    sources = {}
     for i, row in enumerate(function_rows(json.loads(raw))):
         try:
+            if isinstance(row, dict) and "file_path" in row:
+                row["file_path"] = record_path(row["file_path"], path_style, sources)
             if row["scope_kind"] in ("module", "class"):
                 continue
             if row["scope_kind"] != "function":
@@ -107,13 +138,22 @@ def parse_report(raw):
     return result
 
 
+@dataclass(frozen=True)
+class Renames:
+    pairs: list
+    source_style: str = "native"
+    target_style: str = "native"
+
+
 def rename_map(pairs):
+    paths = pairs if isinstance(pairs, Renames) else Renames(pairs)
     mapping = {}
     targets = set()
-    for source, target in pairs:
+    for source, target in paths.pairs:
         if not all(p.strip() and p.isprintable() for p in (source, target)):
             raise ValueError("--rename 路径不能为空或包含控制字符")
-        old, new = os.path.normpath(source), os.path.normpath(target)
+        old = report_path(source, paths.source_style)
+        new = report_path(target, paths.target_style)
         if old == new:
             raise ValueError(f"--rename 新旧路径相同，{old}")
         if old in mapping or new in targets:
@@ -216,6 +256,12 @@ def main(argv=None):
     source.add_argument("--report", type=Path, help="读取已有的 pyscn analyze JSON 报告")
     parser.add_argument("--baseline", type=Path, help="基线报告，使用相同的扫描根目录和选项")
     parser.add_argument(
+        "--report-path-style", choices=PATH_STYLES, help="当前报告中的路径风格，默认 native"
+    )
+    parser.add_argument(
+        "--baseline-path-style", choices=PATH_STYLES, help="基线报告中的路径风格，默认 native"
+    )
+    parser.add_argument(
         "--rename",
         action="append",
         nargs=2,
@@ -228,8 +274,31 @@ def main(argv=None):
         parser.error("--top 必须为正整数")
     if args.rename and not args.baseline:
         parser.error("--rename 需要同时指定 --baseline")
+    if args.report_path_style and not args.report:
+        parser.error("--report-path-style 需要同时指定 --report")
+    if args.baseline_path_style and not args.baseline:
+        parser.error("--baseline-path-style 需要同时指定 --baseline")
+    before = args.baseline_path_style or "native"
+    after = args.report_path_style or "native"
+    # Once either side requests a portable comparison, use the same output
+    # separator for a native scan too, including when running on Windows.
+    if (before, after) != ("native", "native"):
+        native = "windows" if os.name == "nt" else "posix"
+        before = native if before == "native" else before
+        after = native if after == "native" else after
+    if args.rename:
+        args.rename = Renames(args.rename, before, after)
+    return run_review(
+        parser,
+        args,
+        functools.partial(parse_report, path_style=before),
+        functools.partial(parse_report, path_style=after),
+    )
+
+
+def run_review(parser, args, parse_baseline, parse_report):
     try:
-        baseline = parse_report(args.baseline.read_bytes()) if args.baseline else None
+        baseline = parse_baseline(args.baseline.read_bytes()) if args.baseline else None
         raw = args.report.read_bytes() if args.report else scan(args.directory)
         print(review(parse_report(raw), baseline, args.top, renames=args.rename))
     except (OSError, ValueError, RecursionError) as exc:
