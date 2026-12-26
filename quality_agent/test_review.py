@@ -149,6 +149,55 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("报告含 0 个函数", review.review(parse()))
         self.assertIn("高风险 · 基线未见", review.review(parse(function("new")), parse()))
 
+    def test_coverage_counts_modules_but_not_separate_class_scopes(self):
+        totals = {"total_functions": 2, "functions_parsed": 2, "total_class_scopes": 1}
+        section = {
+            "summary": totals,
+            "functions": [{"scope_kind": "module"}, function("Order.submit")],
+            "class_scopes": [{"scope_kind": "class"}],
+        }
+        parsed = review.parse_report(report(complexity=section, summary=totals))
+        self.assertEqual([fn.name for fn in parsed.values()], ["Order.submit"])
+        empty = report(complexity={"summary": {"total_functions": 0}, "functions": []})
+        self.assertEqual(review.parse_report(empty), {})
+
+    def test_rejects_missing_rows_even_when_no_files_were_skipped(self):
+        for rows in ([], [function("submit")]):
+            for key in ("total_functions", "functions_parsed"):
+                totals = {key: 3, "skipped_files": 0}
+                for raw in (
+                    report(complexity={"summary": totals, "functions": rows}),
+                    report(*rows, summary=totals),
+                ):
+                    with self.subTest(raw=raw), self.assertRaisesRegex(review.ReportError, key):
+                        review.parse_report(raw)
+
+    def test_rejects_invalid_or_contradictory_counts(self):
+        for count in (None, True, -1, 0, 1.0, "1", 2):
+            totals = {"total_functions": 1, "functions_parsed": count}
+            raw = report(complexity={"summary": totals, "functions": [function("submit")]})
+            with (
+                self.subTest(count=count),
+                self.assertRaisesRegex(review.ReportError, "functions_parsed"),
+            ):
+                review.parse_report(raw)
+
+    def test_filtered_report_is_an_input_error_on_either_side(self):
+        partial = report(complexity={"summary": {"total_functions": 3}, "functions": []})
+        files = {"partial.json": partial, "full.json": report(function("submit"))}
+        for current, baseline in (("full.json", "partial.json"), ("partial.json", "full.json")):
+            with (
+                self.subTest(current=current),
+                patch.object(Path, "read_bytes", lambda p: files[p.name].encode()),
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as failure:
+                    review.main(["--report", current, "--baseline", baseline])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn("--min-complexity", stderr.getvalue())
+                self.assertEqual(stdout.getvalue(), "")
+
     def test_malformed_and_partial_reports_are_rejected(self):
         for raw in (
             "{",
@@ -161,6 +210,8 @@ class ReviewTests(unittest.TestCase):
             report(function("bad", depth=-1)),
             report(function("bad", path="line\nbreak")),
             report(complexity={}),
+            report(summary=None),
+            report(summary={"skipped_files": 1}),
             report(complexity={"functions": [], "summary": {"skipped_files": 1}}),
             report(failures=[{"analysis": "complexity"}]),
             report(diagnostics=[{"code": "parse_error"}]),

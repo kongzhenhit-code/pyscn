@@ -31,6 +31,8 @@ python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" 
 python3 quality_agent/review.py --report after.json --baseline before.json
 ```
 
+助手会核对当前报告和基线报告中的函数总数与明细条数。总数包括模块记录，类作用域另计。若过滤导致明细缺失，助手会以退出码 2 停止评审，避免漏报或把已有函数标成“基线未见”。请用 `--min-complexity 1` 和 `[complexity]` 下的 `report_unchanged = true` 重新生成完整报告。没有提供汇总计数的报告仍可读取，但无法核对条数。
+
 只列出当前为中高风险、且基线未见或任一指标上升的函数。按相对路径、函数限定名和同名函数在文件中的顺序匹配。改名、移动文件或调整同名定义顺序可能改变匹配结果。“基线未见”不代表一定是新代码。分析失败、存在解析诊断或报告不完整时退出码为 2。成功生成报告时为 0，即使列出了建议。
 
 ## 文件改名后继续比较

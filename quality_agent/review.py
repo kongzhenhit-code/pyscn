@@ -60,28 +60,46 @@ class ReportError(ValueError):
     """The input is not a complete pyscn complexity report."""
 
 
+def check_coverage(summary, path, row_count):
+    if not isinstance(summary, dict):
+        raise ReportError(f"{path} 必须是对象")
+    if summary.get("skipped_files"):
+        raise ReportError("分析未完成，请检查 pyscn 报告中跳过的文件")
+    for key in ("total_functions", "functions_parsed"):
+        if key not in summary:
+            continue
+        count = summary[key]
+        if type(count) is not int or count < 0:
+            raise ReportError(f"{path}.{key} 必须是非负整数")
+        if count != row_count:
+            raise ReportError(
+                f"{path}.{key} 为 {count}，但 complexity.functions 有 {row_count} 条记录。"
+                "请用 --min-complexity 1 和 report_unchanged = true 重新生成完整报告"
+            )
+
+
 def function_rows(data):
     if not isinstance(data, dict) or data.get("schema_version") != 2:
         raise ReportError("需要 pyscn analyze 的 schema_version 2 报告")
     section = data.get("complexity")
     if not isinstance(section, dict):
         raise ReportError("报告缺少 complexity，请用 --select complexity 重新生成")
-    summary = section.get("summary", {})
-    if not isinstance(summary, dict):
-        raise ReportError("complexity.summary 必须是对象")
     if any(
         (
             data.get("failures"),
             data.get("diagnostics"),
             section.get("errors"),
             section.get("failures"),
-            summary.get("skipped_files"),
         )
     ):
         raise ReportError("分析未完成，请检查 pyscn 报告中的错误和跳过的文件")
     rows = section.get("functions")
     if not isinstance(rows, list):
         raise ReportError("报告缺少有效的 complexity.functions 数组")
+    # Both summaries count modules and functions before presentation filters.
+    # Classes live in complexity.class_scopes and have their own totals.
+    check_coverage(section.get("summary", {}), "complexity.summary", len(rows))
+    check_coverage(data.get("summary", {}), "summary", len(rows))
     return rows
 
 
