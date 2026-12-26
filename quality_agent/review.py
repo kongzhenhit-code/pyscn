@@ -515,6 +515,11 @@ def main(argv=None):
         "--baseline-dir", type=Path, help="使用同一 pyscn 分别扫描基线目录和当前目录"
     )
     parser.add_argument(
+        "--suggest-renames",
+        action="store_true",
+        help="用两个目录中的源码提示可能的函数改名，输出到标准错误，不应用映射",
+    )
+    parser.add_argument(
         "--report-path-style", choices=PATH_STYLES, help="当前报告中的路径风格，默认 native"
     )
     parser.add_argument(
@@ -552,6 +557,8 @@ def main(argv=None):
             args.baseline, args.report = directory_reports(args.baseline_dir, args.directory)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
+    if args.suggest_renames and not args.baseline_dir:
+        parser.error("--suggest-renames 需要同时指定 --baseline-dir")
     if args.rename and not args.baseline:
         parser.error("--rename 需要同时指定 --baseline 或 --baseline-dir")
     if args.report_path_style and not args.report:
@@ -586,22 +593,41 @@ def main(argv=None):
             parser.error(str(exc))
         old_names = {(path, name) for path, name, _, _ in plan.definitions}
         new_names = {(plan.files.get(path, path), name) for path, name in old_names}
-    return run_review(
+    # Reuse exactly the records that passed the review, without another scan.
+    reports = []
+
+    def load(raw, *, path_style, matched, side):
+        records = read_report(raw, path_style=path_style, matched=matched, side=side)
+        if args.suggest_renames:
+            reports.append(records)
+        return records
+
+    result = run_review(
         parser,
         args,
         functools.partial(
-            read_report,
+            load,
             path_style=before,
             matched=old_names,
             side="基线" if args.baseline_dir else None,
         ),
         functools.partial(
-            read_report,
+            load,
             path_style=after,
             matched=new_names,
             side="当前" if args.baseline_dir else None,
         ),
     )
+    if args.suggest_renames:
+        if __package__:
+            from .rename_hints import suggest_renames
+        else:
+            from rename_hints import suggest_renames
+        baseline, current = reports
+        suggest_renames(
+            args.baseline_dir, args.directory, baseline, current, rename_map(args.rename or ())
+        )
+    return result
 
 
 def run_review(parser, args, parse_baseline, parse_report):
