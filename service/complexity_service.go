@@ -243,6 +243,7 @@ func (s *ComplexityServiceImpl) calculateScopeComplexities(filePath string, cfgs
 	var scopes []domain.FunctionComplexity
 	var warnings []string
 	dispatchKeys := analyzer.SingleDispatchKeys(cfgs)
+	propertyRoles := analyzer.PropertyRoles(cfgs)
 
 	for _, scopedCFG := range cfgs {
 		functionName := scopedCFG.Scope.Name
@@ -261,14 +262,15 @@ func (s *ComplexityServiceImpl) calculateScopeComplexities(filePath string, cfgs
 		}
 
 		scope := domain.FunctionComplexity{
-			Name:        functionName,
-			ScopeKind:   scopedCFG.Scope.Kind,
-			IsOverload:  result.IsOverload,
-			DispatchKey: dispatchKeys[cfg],
-			FilePath:    filePath,
-			StartLine:   result.StartLine,
-			StartColumn: result.StartCol,
-			EndLine:     result.EndLine,
+			Name:         functionName,
+			ScopeKind:    scopedCFG.Scope.Kind,
+			IsOverload:   result.IsOverload,
+			DispatchKey:  dispatchKeys[cfg],
+			PropertyRole: propertyRoles[cfg],
+			FilePath:     filePath,
+			StartLine:    result.StartLine,
+			StartColumn:  result.StartCol,
+			EndLine:      result.EndLine,
 			Metrics: domain.ComplexityMetrics{
 				Complexity:          result.Complexity,
 				CognitiveComplexity: result.CognitiveComplexity,

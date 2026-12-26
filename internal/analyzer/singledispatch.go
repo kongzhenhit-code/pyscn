@@ -20,7 +20,12 @@ func SingleDispatchKeys(graphs ControlFlowGraphs) map[*CFG]string {
 	}
 	registrations := make(map[*parser.Node]string)
 	collectDispatchRegistrations(module, importBindings{names: make(map[string]string)}, registrations)
-	if len(registrations) == 0 {
+	return functionScopeKeys(graphs, registrations)
+}
+
+// A local function belongs to its nearest marked enclosing definition.
+func functionScopeKeys(graphs ControlFlowGraphs, marks map[*parser.Node]string) map[*CFG]string {
+	if len(marks) == 0 {
 		return nil
 	}
 	keys := make(map[*CFG]string)
@@ -30,7 +35,7 @@ func SingleDispatchKeys(graphs ControlFlowGraphs) map[*CFG]string {
 			continue
 		}
 		for parent := node; parent != nil; parent = parent.Parent {
-			if key := registrations[parent]; key != "" {
+			if key := marks[parent]; key != "" {
 				keys[scope.Graph] = key
 				break
 			}
@@ -50,6 +55,9 @@ func collectDispatchRegistrations(scope *parser.Node, imports importBindings, ke
 	}
 	dispatchers := make(map[string]bool)
 	for _, stmt := range scope.Body {
+		if preservesScopeBindings(stmt) {
+			continue
+		}
 		switch stmt.Type {
 		case parser.NodeImport, parser.NodeImportFrom:
 			updateDispatchImports(stmt, imports.names, dispatchers)
@@ -69,8 +77,6 @@ func collectDispatchRegistrations(scope *parser.Node, imports importBindings, ke
 				dispatchers[stmt.Name] = true
 			}
 			delete(imports.names, stmt.Name)
-		case parser.NodeConstant, parser.NodePass:
-			// Docstrings and pass do not affect bindings.
 		default:
 			if name := constantAssignmentTarget(stmt); name != "" {
 				delete(imports.names, name)
@@ -81,6 +87,36 @@ func collectDispatchRegistrations(scope *parser.Node, imports importBindings, ke
 			clear(dispatchers)
 		}
 	}
+}
+
+// A name-only annotation without a value does not rebind the target.
+// The parser keeps future statements as raw tree-sitter nodes. Aliased
+// imports may shadow a tracked name and must take the conservative path.
+func preservesScopeBindings(stmt *parser.Node) bool {
+	switch stmt.Type {
+	case parser.NodeConstant, parser.NodePass:
+		return true
+	case parser.NodeAnnAssign:
+		return stmt.Value == nil && len(stmt.Targets) == 1 &&
+			stmt.Targets[0].Type == parser.NodeName && simpleAnnotation(stmt)
+	case "future_import_statement":
+		return stmt.Parent != nil && stmt.Parent.Type == parser.NodeModule &&
+			!slices.ContainsFunc(stmt.Children, func(child *parser.Node) bool {
+				return child.Type == "aliased_import"
+			})
+	}
+	return false
+}
+
+func simpleAnnotation(stmt *parser.Node) bool {
+	if len(stmt.Children) != 1 {
+		return false
+	}
+	annotation := stmt.Children[0]
+	if annotation.Type == parser.NodeTypeNode && len(annotation.Children) == 1 {
+		annotation = annotation.Children[0]
+	}
+	return annotation.Type == parser.NodeName || annotation.Type == parser.NodeConstant
 }
 
 // A literal assigned to a single name shadows only that name. Annotations
@@ -95,17 +131,8 @@ func constantAssignmentTarget(stmt *parser.Node) string {
 	if value := nodeValue(stmt); value == nil || value.Type != parser.NodeConstant {
 		return ""
 	}
-	if stmt.Type == parser.NodeAnnAssign {
-		if len(stmt.Children) != 1 {
-			return ""
-		}
-		annotation := stmt.Children[0]
-		if annotation.Type == parser.NodeTypeNode && len(annotation.Children) == 1 {
-			annotation = annotation.Children[0]
-		}
-		if annotation.Type != parser.NodeName && annotation.Type != parser.NodeConstant {
-			return ""
-		}
+	if stmt.Type == parser.NodeAnnAssign && !simpleAnnotation(stmt) {
+		return ""
 	}
 	return stmt.Targets[0].Name
 }

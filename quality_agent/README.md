@@ -31,6 +31,8 @@ python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" 
 
 只识别模块中的 `singledispatch` 和顶层类中的 `singledispatchmethod`。类型按源码中的简单名称或 `模块.类型` 匹配。条件绑定、动态类型、联合类型或多重注册等无法确认的写法仍按原顺序处理。缺少标记时不会根据版本号推断注册关系。
 
+顶层类中明确使用 [`@property`](https://docs.python.org/3/library/functions.html#property) 定义的属性，以及同一类中随后使用 `@属性名.getter`、`@属性名.setter` 或 `@属性名.deleter` 的同名方法，会按 `property_role` 分别匹配。方法内的局部函数也保留访问器角色。例如，删除 setter 后，deleter 仍与基线中的 deleter 比较。遇到名称被覆盖、动态绑定或多层装饰器等无法确认的情况，未标记的定义仍按原顺序匹配。旧报告请用同一版本重新扫描后再比较。
+
 已有两份 JSON 时无需安装 pyscn。
 
 ```sh

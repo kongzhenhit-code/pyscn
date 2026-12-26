@@ -46,15 +46,18 @@ def definition_role(row):
     is_overload = row.get("is_overload", False)
     if not isinstance(is_overload, bool):
         raise ReportError("is_overload 必须是布尔值")
+    accessor = row.get("property_role")
+    if "property_role" in row and accessor not in ("getter", "setter", "deleter"):
+        raise ReportError("property_role 必须为 getter、setter 或 deleter")
     if "dispatch_key" not in row:
-        return is_overload, None
+        return is_overload, None, accessor
     key = row["dispatch_key"]
     if not isinstance(key, str):
         raise ReportError("dispatch_key 必须是字符串")
     owner, _, argument = key.partition(":")
     if not owner.isidentifier() or not all(part.isidentifier() for part in argument.split(".")):
         raise ReportError("dispatch_key 需为分派函数名和类型名，例如 render:str")
-    return is_overload, key
+    return is_overload, key, accessor
 
 
 def parse_function(row):
@@ -114,8 +117,8 @@ def parse_report(raw):
 
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
-    # Signatures and distinct single-dispatch registrations have their own
-    # sequences. Unmarked definitions keep the original ordering.
+    # Count each explicitly identified role separately. Unmarked definitions
+    # keep their original ordering.
     seen = Counter()
     result = {}
     for fn, role in sorted(functions, key=lambda item: item[0].line):

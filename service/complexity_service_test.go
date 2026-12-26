@@ -167,6 +167,49 @@ class Factory:
 	}, marked)
 }
 
+func TestComplexityService_PropertyRoles(t *testing.T) {
+	filePath := t.TempDir() + "/invoice.py"
+	source := `class Invoice:
+    @property
+    def status(self): return self._status
+
+    LIMIT: int = 10
+    @status.setter
+    def status(self, value):
+        def validate(): return value.strip()
+        self._status = validate()
+
+    @status.deleter
+    def status(self):
+        def validate(): return self._status is not None
+        if validate(): del self._status
+
+    @status.getter
+    def status(self): return self._status.upper()
+
+    def setter(self): pass
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(response.Functions)
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &rows))
+	require.Len(t, rows, 8)
+	assert.Equal(t, len(rows), response.Summary.TotalFunctions)
+	var roles []string
+	for _, row := range rows {
+		if role, ok := row["property_role"]; ok {
+			roles = append(roles, fmt.Sprintf("%s %s", row["name"], role))
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"Invoice.status getter", "Invoice.status getter", "Invoice.status setter", "Invoice.status deleter",
+		"Invoice.status.validate setter", "Invoice.status.validate deleter",
+	}, roles)
+}
+
 func TestComplexityService_Analyze(t *testing.T) {
 	service := NewComplexityService()
 	ctx := context.Background()

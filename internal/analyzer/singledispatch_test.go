@@ -10,7 +10,10 @@ func TestSingleDispatchKeysAcrossConstantAssignments(t *testing.T) {
 	const imported = "from functools import singledispatch\n"
 	const generic = "@singledispatch\ndef render(x): return x\n"
 	const registered = "@render.register(int)\ndef _(x): return x\n"
-	for _, assignment := range []string{"LIMIT = 5", "LABEL = 'short'", "DEBUG = False", "DEFAULT = None", "LIMIT: int = 5", "LIMIT: 'int' = 5"} {
+	for _, assignment := range []string{
+		"LIMIT = 5", "LABEL = 'short'", "DEBUG = False", "DEFAULT = None", "LIMIT: int = 5", "LIMIT: 'int' = 5",
+		"LIMIT: int", "render: 'Handler'",
+	} {
 		t.Run(assignment, func(t *testing.T) {
 			source := imported + assignment + "\n" + generic + assignment + "\n" + registered
 			graphs, err := NewCFGBuilder().BuildAll(parseSource(t, source))
@@ -25,6 +28,7 @@ func TestSingleDispatchKeysAcrossConstantAssignments(t *testing.T) {
 		imported + generic + "render: int = 0\n",
 		imported + generic + "LIMIT = configure()\n",
 		imported + generic + "LIMIT: configure() = 5\n",
+		imported + generic + "LIMIT: configure()\n",
 		imported + generic + "LIMIT = render = 5\n",
 		imported + generic + "registry.limit = 5\n",
 	} {

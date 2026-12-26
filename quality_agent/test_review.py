@@ -175,6 +175,33 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(review.ReportError, "dispatch_key"):
                 parse(dict(function("_"), dispatch_key=key))
 
+    def test_property_accessors_match_by_role_across_insertions_removals_and_moves(self):
+        def accessor(role, cc, line, path="src/app.py"):
+            row = function(
+                "Invoice.status", cc, line=line, path=path, risk="low" if cc == 1 else "high"
+            )
+            return dict(row, property_role=role)
+
+        getter = accessor("getter", 1, 2)
+        old = parse(getter, accessor("setter", 24, 6), accessor("deleter", 19, 40))
+        swapped = parse(getter, accessor("deleter", 19, 6), accessor("setter", 24, 40))
+        self.assertEqual(review.candidates(swapped, old), [])
+        before = parse(getter, accessor("deleter", 20, 6))
+        inserted = parse(getter, accessor("setter", 1, 6), accessor("deleter", 20, 10))
+        self.assertEqual(review.candidates(inserted, before), [])
+        moved = parse(accessor("getter", 1, 2, "new.py"), accessor("deleter", 20, 6, "new.py"))
+        output = review.review(moved, old, renames=[("src/app.py", "new.py")])
+        self.assertIn("圈复杂度 19 → 20", output)
+        self.assertIn("原位置 `src/app.py:40`", output)
+
+    def test_property_roles_are_explicit_and_validated(self):
+        old = parse(function("Invoice.status", 24))
+        current = parse(dict(function("Invoice.status", 20), property_role="getter"))
+        self.assertIn("· 基线未见", review.review(current, old))
+        for role in (None, 1, "", "reader", ["setter"]):
+            with self.subTest(role=role), self.assertRaisesRegex(review.ReportError, "property_role"):
+                parse(dict(function("Invoice.status"), property_role=role))
+
     def test_rename_preserves_qualified_names_and_definition_order(self):
         old = parse(
             function("Parser.read", 14, line=21),
