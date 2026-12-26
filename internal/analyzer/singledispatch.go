@@ -72,10 +72,42 @@ func collectDispatchRegistrations(scope *parser.Node, imports importBindings, ke
 		case parser.NodeConstant, parser.NodePass:
 			// Docstrings and pass do not affect bindings.
 		default:
+			if name := constantAssignmentTarget(stmt); name != "" {
+				delete(imports.names, name)
+				delete(dispatchers, name)
+				continue
+			}
 			clear(imports.names)
 			clear(dispatchers)
 		}
 	}
+}
+
+// A literal assigned to a single name shadows only that name. Annotations
+// may execute code, so accept only a plain name or a literal there too.
+func constantAssignmentTarget(stmt *parser.Node) string {
+	if stmt.Type != parser.NodeAssign && stmt.Type != parser.NodeAnnAssign {
+		return ""
+	}
+	if len(stmt.Targets) != 1 || stmt.Targets[0].Type != parser.NodeName {
+		return ""
+	}
+	if value := nodeValue(stmt); value == nil || value.Type != parser.NodeConstant {
+		return ""
+	}
+	if stmt.Type == parser.NodeAnnAssign {
+		if len(stmt.Children) != 1 {
+			return ""
+		}
+		annotation := stmt.Children[0]
+		if annotation.Type == parser.NodeTypeNode && len(annotation.Children) == 1 {
+			annotation = annotation.Children[0]
+		}
+		if annotation.Type != parser.NodeName && annotation.Type != parser.NodeConstant {
+			return ""
+		}
+	}
+	return stmt.Targets[0].Name
 }
 
 func updateDispatchImports(stmt *parser.Node, names map[string]string, dispatchers map[string]bool) {

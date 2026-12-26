@@ -6,6 +6,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSingleDispatchKeysAcrossConstantAssignments(t *testing.T) {
+	const imported = "from functools import singledispatch\n"
+	const generic = "@singledispatch\ndef render(x): return x\n"
+	const registered = "@render.register(int)\ndef _(x): return x\n"
+	for _, assignment := range []string{"LIMIT = 5", "LABEL = 'short'", "DEBUG = False", "DEFAULT = None", "LIMIT: int = 5", "LIMIT: 'int' = 5"} {
+		t.Run(assignment, func(t *testing.T) {
+			source := imported + assignment + "\n" + generic + assignment + "\n" + registered
+			graphs, err := NewCFGBuilder().BuildAll(parseSource(t, source))
+			require.NoError(t, err)
+			require.Equal(t, "render:int", SingleDispatchKeys(graphs)[requireCFG(t, graphs, "_")])
+		})
+	}
+	for _, source := range []string{
+		imported + "singledispatch = None\n" + generic,
+		imported + "singledispatch: int = 0\n" + generic,
+		imported + generic + "render = None\n",
+		imported + generic + "render: int = 0\n",
+		imported + generic + "LIMIT = configure()\n",
+		imported + generic + "LIMIT: configure() = 5\n",
+		imported + generic + "LIMIT = render = 5\n",
+		imported + generic + "registry.limit = 5\n",
+	} {
+		graphs, err := NewCFGBuilder().BuildAll(parseSource(t, source+registered))
+		require.NoError(t, err)
+		require.Empty(t, SingleDispatchKeys(graphs), source)
+	}
+}
+
 func TestSingleDispatchKeysRejectAmbiguousRegistrations(t *testing.T) {
 	const generic = "from functools import singledispatch\n@singledispatch\ndef render(x): return x\n"
 	const registered = "@render.register(int)\ndef _(x): return x\n"
