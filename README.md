@@ -206,6 +206,16 @@ directory = "reports"
 
 > ⚙️ Run `pyscn init` to generate a full configuration file with all available options
 
+### Understand why a named file was skipped
+
+When you pass a Python file directly, `pyscn analyze` and `pyscn check` explain on stderr if an exclusion matched or no include pattern matched. For example, `pyscn analyze entry.py plugin_test.py` still analyzes `entry.py` and reports the default exclusion for the other input.
+
+```text
+Warning: skipping explicit input "plugin_test.py": matched exclude_patterns rule "*_test.py"
+```
+
+Exclusions take precedence over includes. Review `[analysis].exclude_patterns` before changing it, since a nonempty list replaces the defaults. Module analysis extends Python rules to matching `.pyi` files. Directory discovery stays quiet about filtered files, and `pyscn check --quiet` suppresses these notices. The notices leave JSON reports and exit codes unchanged.
+
 ### Directory access
 
 If pyscn cannot list a directory that might contain selected files, the scan fails and reports the path. To leave a whole subtree out of the scan, use a project-relative exclusion such as `exclude_patterns = ["pkg/generated/**"]` in `[analysis]`. A rule excluding one filename still requires listing the directory to find other files. Hidden subdirectories, skipped package names and non-recursive child directories remain outside the walk.

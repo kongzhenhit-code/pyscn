@@ -186,3 +186,67 @@ func TestBuildNamedFileDoesNotOptIn(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
 	require.Regexp(t, "^v1:", report.Complexity.Fingerprint)
 }
+
+func TestExplicitFileSelectionWarnings(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("pkg", 0o755))
+	for _, name := range []string{"entry.py", "pkg/logic_test.py", "pkg/source.py", "pkg/stub.pyi", "pkg/stub_test.pyi", "readme.txt"} {
+		require.NoError(t, os.WriteFile(name, []byte("def run(): return 1\n"), 0o644))
+	}
+	const excluded = `skipping explicit input "pkg/logic_test.py": matched exclude_patterns rule "*_test.py"`
+	const unmatched = `skipping explicit input "pkg/stub.pyi": no matching include_patterns rule`
+	for _, tt := range []struct {
+		name            string
+		args            []string
+		config, warning string
+		check, fail     bool
+	}{
+		{name: "all excluded", args: []string{"--select", "complexity", "pkg/logic_test.py"}, warning: excluded, fail: true},
+		{name: "mixed", args: []string{"--select", "complexity", "entry.py", "pkg/logic_test.py", "./pkg/logic_test.py"}, warning: excluded},
+		{name: "directory", args: []string{"--select", "complexity", "."}},
+		{name: "not Python", args: []string{"--select", "complexity", "entry.py", "readme.txt"}},
+		{name: "implementation only", args: []string{"--select", "complexity", "entry.py", "pkg/stub.pyi"}, warning: unmatched},
+		{name: "module stub", args: []string{"--select", "complexity,deps", "entry.py", "pkg/stub.pyi"}},
+		{name: "module exclusion", args: []string{"--select", "deps", "entry.py", "pkg/stub_test.pyi"}, warning: `skipping explicit input "pkg/stub_test.pyi": matched exclude_patterns rule "*_test.pyi"`},
+		{name: "module-specific exclusion", args: []string{"--select", "deps", "entry.py", "pkg/stub_test.pyi"}, config: `include_patterns = ["**/*.py", "**/*.pyi"]`, warning: `skipping explicit input "pkg/stub_test.pyi" in module analysis: matched exclude_patterns rule "*_test.pyi"`},
+		{name: "mixed module-specific exclusion", args: []string{"--select", "complexity,deps", "entry.py", "pkg/stub_test.pyi"}, config: `include_patterns = ["**/*.py", "**/*.pyi"]`, warning: `skipping explicit input "pkg/stub_test.pyi" in module analysis: matched exclude_patterns rule "*_test.pyi"`},
+		{name: "custom include", args: []string{"--select", "complexity", "entry.py", "pkg/source.py"}, config: `include_patterns = ["entry.py"]`, warning: `skipping explicit input "pkg/source.py": no matching include_patterns rule`},
+		{name: "custom exclusion", args: []string{"--select", "complexity", "entry.py", "pkg/source.py"}, config: `exclude_patterns = ["pkg/*.py", "private-filter/**"]`, warning: `skipping explicit input "pkg/source.py": matched exclude_patterns rule "pkg/*.py"`},
+		{name: "check", check: true, args: []string{"--select", "complexity", "entry.py", "pkg/logic_test.py"}, warning: excluded},
+		{name: "check quiet", check: true, args: []string{"--select", "complexity", "--quiet", "entry.py", "pkg/logic_test.py"}},
+		{name: "check empty", check: true, args: []string{"--select", "complexity", "pkg/logic_test.py"}, warning: excluded, fail: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(".pyscn.toml", []byte("[analysis]\n"+tt.config+"\n"), 0o644))
+			cmd := NewAnalyzeCmd()
+			args := tt.args
+			if tt.check {
+				cmd = NewCheckCmd()
+			} else {
+				args = append([]string{"--json", "--output", "-"}, args...)
+			}
+			var stdout, stderr bytes.Buffer
+			cmd.SetArgs(args)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			err := cmd.Execute()
+			if tt.fail {
+				require.Error(t, err)
+				require.Contains(t, stderr.String(), "no Python files found")
+			} else {
+				require.NoError(t, err)
+				if !tt.check {
+					require.True(t, json.Valid(stdout.Bytes()), stdout.String())
+				}
+			}
+			require.NotContains(t, stdout.String(), "skipping explicit input")
+			require.NotContains(t, stderr.String(), "private-filter")
+			if tt.warning == "" {
+				require.NotContains(t, stderr.String(), "skipping explicit input")
+			} else {
+				require.Contains(t, stderr.String(), tt.warning)
+				require.Equal(t, 1, bytes.Count(stderr.Bytes(), []byte("skipping explicit input")))
+			}
+		})
+	}
+}

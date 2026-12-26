@@ -50,6 +50,9 @@ type AnalyzeUseCaseConfig struct {
 
 	ConfigFile string
 	Verbose    bool
+
+	// SelectionWarnings is optional CLI output, independent of the report.
+	SelectionWarnings io.Writer
 }
 
 // AnalyzeRequestOverrides contains request-scoped values that take precedence
@@ -456,8 +459,9 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	}
 
 	// Validate and collect files using configured patterns
+	selection := executionCfg.PythonFileSelection()
 	analysisFiles, scanScope, err := service.CollectPythonFilesWithInputs(
-		uc.fileReader, paths, executionCfg.Recursive, executionCfg.PythonFileSelection(),
+		uc.fileReader, paths, executionCfg.Recursive, selection,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect Python files: %w", err)
@@ -465,18 +469,19 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 
 	moduleFiles := analysisFiles
 	if uc.needsModuleGraph(useCaseCfg) {
-		moduleSelection := executionCfg.PythonFileSelection().ForModules()
+		selection = selection.ForModules()
 		moduleFiles, err = uc.fileReader.CollectPythonFiles(
 			paths,
 			executionCfg.Recursive,
-			moduleSelection.IncludePatterns,
-			moduleSelection.ExcludePatterns,
+			selection.IncludePatterns,
+			selection.ExcludePatterns,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to collect Python modules: %w", err)
 		}
 	}
 
+	scanScope.WarnOmittedInputs(useCaseCfg.SelectionWarnings, selection)
 	if len(analysisFiles) == 0 && len(moduleFiles) == 0 {
 		return nil, fmt.Errorf("no Python files found in the specified paths")
 	}

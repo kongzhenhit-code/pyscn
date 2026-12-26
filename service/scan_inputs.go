@@ -3,6 +3,8 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"unicode/utf8"
@@ -14,6 +16,43 @@ import (
 type ScanScope struct {
 	Fingerprint string
 	Inputs      *domain.ScanInputs
+	explicit    []explicitInput
+}
+
+// Keep input names local to the CLI diagnostics, out of serialized reports.
+type explicitInput struct {
+	path, relative string
+	selectedSource bool
+}
+
+// WarnOmittedInputs explains explicit files only. Module analyses expand
+// .py rules for .pyi, so an implementation miss may still be selected.
+func (s ScanScope) WarnOmittedInputs(w io.Writer, selection domain.PythonFileSelection) {
+	if w == nil || len(s.explicit) == 0 {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, input := range s.explicit {
+		if seen[input.relative] {
+			continue
+		}
+		seen[input.relative] = true
+		selected, excluded := matchPythonFile(input.relative, selection)
+		if selected {
+			continue
+		}
+		// A custom source include can select a stub even when the expanded
+		// module exclusions reject it. Qualify that warning accordingly.
+		context := ""
+		if input.selectedSource {
+			context = " in module analysis"
+		}
+		reason := "no matching include_patterns rule"
+		if excluded != "" {
+			reason = fmt.Sprintf("matched exclude_patterns rule %q", excluded)
+		}
+		fmt.Fprintf(w, "Warning: skipping explicit input %q%s: %s\n", input.path, context, reason)
+	}
 }
 
 // CollectPythonFilesWithInputs records entry identities during the same pass
@@ -32,7 +71,7 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 	if err != nil {
 		return nil, ScanScope{}, err
 	}
-	scope := ScanScope{Fingerprint: selection.Fingerprint(inputs.explicitRoot)}
+	scope := ScanScope{Fingerprint: selection.Fingerprint(inputs.explicitRoot), explicit: inputs.explicit}
 	if inputs.unknown || len(inputs.directories)+len(inputs.files) == 0 {
 		return files, scope, nil
 	}
@@ -54,6 +93,7 @@ type scanInputCollector struct {
 	aliases            map[string]string
 	unknown            bool
 	explicitRoot       bool
+	explicit           []explicitInput
 }
 
 func (c *scanInputCollector) add(path string, directory, selectedFile bool) {

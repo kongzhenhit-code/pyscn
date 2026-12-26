@@ -45,12 +45,16 @@ func (f *FileReaderImpl) collectPythonFiles(paths []string, recursive bool, sele
 			if !f.IsValidPythonFile(path) {
 				continue
 			}
-			selectedFile, err = MatchesPythonFileSelection(projectRoot, path, selection)
+			rel, err := analyzer.ProjectRelativePath(projectRoot, path)
 			if err != nil {
 				return nil, err
 			}
+			selectedFile, _ = matchPythonFile(rel, selection)
 			if selectedFile {
 				files = append(files, path)
+			}
+			if inputs != nil {
+				inputs.explicit = append(inputs.explicit, explicitInput{path, rel, selectedFile})
 			}
 		}
 		if inputs != nil {
@@ -226,20 +230,27 @@ func MatchesPythonFileSelection(projectRoot, path string, selection domain.Pytho
 	if err != nil {
 		return false, err
 	}
+	selected, _ := matchPythonFile(relPath, selection)
+	return selected, nil
+}
+
+// matchPythonFile returns the first matching exclusion. An empty rule on a
+// rejected file means that none of the include patterns matched.
+func matchPythonFile(relPath string, selection domain.PythonFileSelection) (bool, string) {
 	for _, pattern := range selection.ExcludePatterns {
 		if analyzer.MatchPathPattern(pattern, relPath) {
-			return false, nil
+			return false, pattern
 		}
 	}
 	if len(selection.IncludePatterns) == 0 {
-		return true, nil
+		return true, ""
 	}
 	for _, pattern := range selection.IncludePatterns {
 		if analyzer.MatchPathPattern(pattern, relPath) {
-			return true, nil
+			return true, ""
 		}
 	}
-	return false, nil
+	return false, ""
 }
 
 // shouldSkipDirectory checks if a directory should be skipped entirely
