@@ -121,3 +121,98 @@ class RenameHintsTests(unittest.TestCase):
             review.main(["--report", "a.json", "--baseline", "b.json", "--suggest-renames"])
         self.assertEqual(exc.exception.code, 2)
         self.assertIn("--baseline-dir", error.getvalue())
+
+    def test_only_confirmed_parent_unlocks_a_second_hint(self):
+        old = "def cost(arg):\n    def fee(n): return 0 if n < 0 else n + 1\n    return fee(arg)\n"
+        new = "\n" + old.replace("cost", "price").replace("    def", "    # fees\n    def")
+        self.write(old, new)
+        before = [self.old, function("cost.fee", path="app.py", line=2)]
+        after = [self.new, function("price.fee", path="app.py", line=4)]
+        parent = ["--move-function", "app.py", "cost", "app.py", "price"]
+        child = ["--move-function", "app.py", "cost.fee", "app.py", "price.fee"]
+        _, _, hints = self.invoke(before, after, "--suggest-renames")
+        self.assertNotIn("cost.fee", hints)
+        self.assertIn(json.dumps(parent), hints)
+        plain = self.invoke(before, after, *parent)
+        hinted = self.invoke(before, after, "--suggest-renames", *parent)
+        self.assertEqual(hinted[:2], plain[:2])
+        self.assertIn("app.py:2 → app.py:4", hinted[2])
+        self.assertIn(json.dumps(child), hinted[2])
+        _, text, hints = self.invoke(before, after, "--suggest-renames", *parent, *child)
+        self.assertIn("共 0 个", text)
+        self.assertEqual(hints, "")
+
+    def test_same_named_parent_moves_between_files(self):
+        self.new.update(name="cost", file_path="billing.py")
+        code = "def cost(x):\n    async def local(v): return v or x\n    return local(x)\n"
+        self.write(code, "\n" + code)
+        _, _, hints = self.invoke(
+            [self.old, function("cost.local", path="app.py", line=2)],
+            [self.new, function("cost.local", path="billing.py", line=3)],
+            "--move-function",
+            "app.py",
+            "cost",
+            "billing.py",
+            "cost",
+            "--suggest-renames",
+        )
+        self.assertIn(
+            '["--move-function", "app.py", "cost.local", "billing.py", "cost.local"]', hints
+        )
+
+    def test_cross_file_reuse_even_when_no_functions_remain(self):
+        self.new.update(file_path="billing.py")
+        code = "def cost(x):\n    def fee(n): return n or x\n    return fee(x)\n"
+        self.write(code, "\n" + code.replace("cost", "price"))
+        for path, content in (
+            (self.after / "app.py", "cost = imported\n"),
+            (self.before / "billing.py", "from other import price\n"),
+            (self.before / "billing.py", "def incomplete(\n"),
+        ):
+            with self.subTest(path=path):
+                path.write_text(content, encoding="utf-8")
+                _, _, hints = self.invoke(
+                    [self.old, function("cost.fee", path="app.py", line=2)],
+                    [self.new, function("price.fee", path="billing.py", line=3)],
+                    "--move-function",
+                    "app.py",
+                    "cost",
+                    "billing.py",
+                    "price",
+                    "--suggest-renames",
+                )
+                path.unlink()
+                self.assertEqual(hints, "")
+
+    def test_no_hint_for_ambiguous_or_changed_local_context(self):
+        code = "def cost(x):\n    def fee(n): return n or x\n    return fee(x)\n"
+        target = "\n" + code.replace("cost", "price")
+        cases = [
+            (code, target.replace("or x", "or 0")),
+            (code, target.replace("price(x)", "price(x=0)")),
+            (code, target.replace("return fee(x)", "return fee(1)")),
+            (code, target + "cost = price\n"),
+        ]
+        for extra in (
+            "    fee = other\n",
+            "    def clone(n): return n or x\n",
+            "    if cond:\n        def fee(n): return n\n",
+            "    global fee\n",
+            "    match x:\n        case {**fee}: pass\n",
+            "    try: pass\n    except Exception as fee: pass\n",
+        ):
+            cases.append((code + extra, target + extra))
+        for old, new in cases:
+            with self.subTest(new=new):
+                self.write(old, new)
+                _, _, hints = self.invoke(
+                    [self.old, function("cost.fee", path="app.py", line=2)],
+                    [self.new, function("price.fee", path="app.py", line=3)],
+                    "--move-function",
+                    "app.py",
+                    "cost",
+                    "app.py",
+                    "price",
+                    "--suggest-renames",
+                )
+                self.assertEqual(hints, "")
