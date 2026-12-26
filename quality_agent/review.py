@@ -46,6 +46,37 @@ def directory_reports(before, after):
     return DirectoryReport(before, executable, "基线"), DirectoryReport(after, executable, "当前")
 
 
+def reviewed_move(row, index):
+    if (
+        not isinstance(row, list)
+        or len(row) != 5
+        or row[0] != "--move-function"
+        or not all(isinstance(s, str) and s.strip() and s.isprintable() for s in row[1:])
+    ):
+        raise ValueError(f"第 {index} 项应为 --move-function 和四个有效字符串")
+    # Only the four fields are data. Never reinterpret them as CLI switches.
+    return row[1:]
+
+
+def read_moves(filename):
+    """Read one explicitly supplied list of reviewed hint arrays."""
+    path = Path(filename)
+    limit = 1024 * 1024
+    try:
+        if not path.is_file():
+            raise ValueError("找不到常规文件")
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("文件超过 1 MiB")
+        rows = json.loads(raw.decode("utf-8"))
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("需要非空 JSON 数组")
+        return [reviewed_move(row, i) for i, row in enumerate(rows, 1)]
+    except (OSError, ValueError, RecursionError) as exc:
+        raise argparse.ArgumentTypeError(f"{path}，{exc}") from exc
+
+
 def report_path(path, style):
     """Interpret separators at the source, without consulting the local filesystem."""
     if not isinstance(path, str) or not path.strip() or not path.isprintable():
@@ -540,6 +571,14 @@ def main(argv=None):
         help="按两份报告中的文件路径和函数限定名跟踪移动或改名，可重复使用",
     )
     parser.add_argument(
+        "--moves-file",
+        action="extend",
+        dest="move_function",
+        type=read_moves,
+        metavar="PATH",
+        help="读取人工核对的 --move-function 参数数组列表（JSON），可重复使用",
+    )
+    parser.add_argument(
         "--rename",
         action="append",
         nargs=2,
@@ -566,7 +605,7 @@ def main(argv=None):
     if args.baseline_path_style and not args.baseline:
         parser.error("--baseline-path-style 需要同时指定 --baseline")
     if args.move_function and not args.baseline:
-        parser.error("--move-function 需要同时指定 --baseline 或 --baseline-dir")
+        parser.error("--move-function 或 --moves-file 需要同时指定 --baseline 或 --baseline-dir")
     if args.match_definition and not args.baseline:
         parser.error("--match-definition 需要同时指定 --baseline 或 --baseline-dir")
     before = args.baseline_path_style or "native"

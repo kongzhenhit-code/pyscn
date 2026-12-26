@@ -84,6 +84,25 @@ python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
 
 语法树相同仍可能受外部状态、调用方和绑定变化影响。请检查代码和测试后再决定是否配对。扫描期间不要修改两个检出目录。没有线索也可能是函数改名时同时改了签名或实现。
 
+### 复用已核对的函数映射
+
+一次重构涉及多个函数时，可以把逐条核对过的参数数组保存为 `moves.json`，在复查和 CI 中复用。只复制认可的数组，保留最外层方括号。原始提示日志不能直接作为输入。
+
+```json
+[
+  ["--move-function", "app.py", "cost", "app.py", "price"],
+  ["--move-function", "app.py", "cost.fee", "app.py", "price.fee"]
+]
+```
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
+  --moves-file moves.json --suggest-renames
+python3 quality_agent/review.py --report after.json --baseline before.json --moves-file moves.json
+```
+
+每个文件须为 UTF-8 编码的非空 JSON 数组，最多 1 MiB。每项只能包含 `--move-function` 和四个非空字符串。可重复传文件，也可和命令行映射混用。所有映射按同一套规则一起检查，格式错误、端点重复或缺失均返回 2，不生成部分评审。映射后复杂度上升仍会报告。更换比较版本时请重新核对函数身份，路径与名称仍然匹配并不能保证实现未被替换。
+
 ## 跟踪函数改名和拆分文件
 
 将部分函数移出文件后，可用 `--move-function` 指出旧文件、旧限定名、新文件和新限定名。以下示例中，`service.py` 保留了其他函数。
