@@ -1275,23 +1275,14 @@ func (b *ASTBuilder) buildGeneratorExp(tsNode *sitter.Node) *Node {
 
 // buildComprehension extracts comprehension parts
 func (b *ASTBuilder) buildComprehension(tsNode *sitter.Node, node *Node) {
-	// Extract the body (the expression being generated)
-	childCount := int(tsNode.ChildCount())
-	if childCount > 0 {
-		firstChild := tsNode.Child(0)
-		// Skip opening bracket/brace
-		if firstChild != nil && firstChild.Type() != "[" && firstChild.Type() != "{" && firstChild.Type() != "(" {
-			node.Value = b.buildNode(firstChild)
-		} else if childCount > 1 {
-			// Body is likely the second child after opening bracket
-			bodyChild := tsNode.Child(1)
-			if bodyChild != nil && bodyChild.Type() != "for_in_clause" {
-				node.Value = b.buildNode(bodyChild)
-			}
-		}
+	// Leading comments and explicit line continuations are also children.
+	// The grammar identifies the element (or dict key/value pair) directly.
+	if body := b.getChildByFieldName(tsNode, "body"); body != nil {
+		node.Value = b.buildNode(body)
 	}
 
 	// Process for_in_clauses and if_clauses
+	childCount := int(tsNode.ChildCount())
 	var currentComp *Node
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)

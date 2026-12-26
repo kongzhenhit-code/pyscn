@@ -260,6 +260,17 @@ def combine(defaults, enabled, orders):
     return {**(defaults if enabled else {}), **{o.id: o for o in orders if o.paid if o.in_stock}}
 ```
 
+Revision 4 preserves the element of a list, set or dictionary comprehension or generator expression after leading comments and line continuations. The comments themselves add no decisions. For example, the dictionary below contributes one loop and the nested list contributes a second loop and a filter.
+
+```python
+def group(rows):
+    return {
+        # Keep the active entries.
+        key: [item for item in items if item.active]
+        for key, items in rows
+    }
+```
+
 When comparing code versions, rescan both with the same analyzer. Reports with different `complexity.cyclomatic_revision` values use different counting rules, so even unchanged code can appear to regress.
 
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
@@ -268,11 +279,15 @@ When comparing code versions, rescan both with the same analyzer. Reports with d
 
 In addition to cyclomatic complexity, pyscn calculates the maximum nesting depth for each execution scope via `CalculateMaxNestingDepth` (`internal/analyzer/nesting_depth.go`). This traverses the owned AST scope (not the CFG) and increments depth for each nesting construct:
 
-- `if`, `elif`, `for`, `async for`, `while`, `with`, `async with`
-- `try`, `except` handler, `match`, `case`
+- `if`, `for`, `async for`, `while`, `with`, `async with`
+- `try`, `match`, `case`
 - `lambda`, list/dict/set comprehensions, generator expressions
 
-The `else` clause does not add nesting depth (it is at the same level as the corresponding `if`/`for`/`while`).
+An `elif`, `else`, `except` or `finally` arm adds no extra level. A statement's test and iterator expressions use the depth before the statement's own increment. An `elif` test shares the depth of the initial `if` test. An explicit `if` inside an `else` body is a nested statement. Each comprehension counts once regardless of the number of clauses. Nested function and class definitions belong to separate scopes.
+
+Nesting revision 2 follows expressions through assignments, returns, calls and other AST fields. For example, `return [sum(v for v in row) for row in rows]` has depth 2 because the generator is inside the list comprehension. When multiple constructs reach the maximum depth, `deepest_nesting_line` reports the earliest source line.
+
+The report field `complexity.nesting_revision` tracks this change independently of `complexity.cyclomatic_revision`. Older reports may omit it. Rescan both versions with the same analyzer before comparing depth or risk levels.
 
 ### Function Length (SLOC)
 

@@ -107,8 +107,12 @@ func (r *complexityFileResults) empty() bool {
 
 // Bump only when the cyclomatic counting rules change. Revision 2 counts
 // every comprehension filter. Revision 3 also counts decisions in **expr
-// operands of dictionary displays.
-const cyclomaticRevision = 3
+// operands of dictionary displays. Revision 4 preserves comprehension
+// elements after comments and line continuations.
+const cyclomaticRevision = 4
+
+// Revision 2 traverses all expression children in the owning scope.
+const nestingRevision = 2
 
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.
@@ -157,6 +161,7 @@ func (s *ComplexityServiceImpl) buildComplexityResponse(results *complexityFileR
 	// Use the measured population, even when display filters hide all rows.
 	if len(results.scopes) > 0 {
 		response.CyclomaticRevision = cyclomaticRevision
+		response.NestingRevision = nestingRevision
 	}
 	if err := response.ValidateAnalyzedScopes(); err != nil {
 		return nil, domain.NewAnalysisError("invalid complexity analysis result", err)

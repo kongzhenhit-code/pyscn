@@ -566,3 +566,79 @@ func TestIsNestingNode(t *testing.T) {
 		})
 	}
 }
+
+func TestNestingDepthParsedExpressions(t *testing.T) {
+	tests := []struct {
+		name, body  string
+		depth, line int
+	}{
+		{"ordinary", "return list(xs)", 0, 0},
+		{"return", "return [x for x in xs]", 1, 2},
+		{"assignment", "out = {str(x): x for x in xs}", 1, 2},
+		{"argument", "return list(x for x in xs)", 1, 2},
+		{"keyword", "return dict(result={x for x in xs})", 1, 2},
+		{"attribute", "return [x for x in xs].count(0)", 1, 2},
+		{"lambda body", "return lambda: [x for x in xs]", 2, 2},
+		{"left operand", "return [x for x in xs] + []", 1, 2},
+		{"right operand", "return [] + [x for x in xs]", 1, 2},
+		{"dictionary unpacking", "return {**{x: list(v for v in x) for x in xs}}", 2, 2},
+		{"multiple clauses", "return [x for row in xs if row for x in row if x]", 1, 2},
+		{"if test", "if any(x for x in xs):\n        pass", 1, 2},
+		{"for iterator", "for item in list(x for x in xs):\n        pass", 1, 2},
+		{"loop body", "for row in xs:\n        collect(result=[v for v in row])", 2, 3},
+		{"elif conditions", "if xs:\n        pass\n    elif [a for a in xs]:\n        pass\n    elif any(x for x in xs):\n        pass", 1, 2},
+		{"nested elif condition", "if xs:\n        if xs[0]:\n            pass\n        elif any(x for x in xs):\n            pass", 2, 3},
+		{"elif nested body", "if xs:\n        pass\n    elif [x for x in xs]:\n        if xs:\n            return lambda: xs", 3, 6},
+		{"explicit if in else", "if xs:\n        pass\n    else:\n        if any(x for x in xs):\n            pass", 2, 5},
+		{"elif tied header", "if xs:\n        pass\n    elif [[x for x in row] for row in xs]:\n        return lambda: xs", 2, 4},
+		{"elif body", "if xs:\n        pass\n    elif not xs:\n        return lambda: xs", 2, 5},
+		{"except body", "try:\n        pass\n    except Exception:\n        return [x for x in xs]", 2, 5},
+		// A filter may be visited before the element even though it appears later.
+		{"equal depth", "return [\n        [v for v in row]\n        for row in xs\n        if any(v for v in row)\n    ]", 2, 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := parseSource(t, "def f(xs):\n    "+tc.body+"\n").Body[0]
+			got := CalculateMaxNestingDepth(scope)
+			if got.MaxDepth != tc.depth || got.DeepestNestingLine != tc.line {
+				t.Fatalf("depth %d at line %d, want %d at line %d", got.MaxDepth, got.DeepestNestingLine, tc.depth, tc.line)
+			}
+		})
+	}
+}
+
+func TestNestingDepthParsedScopeBoundaries(t *testing.T) {
+	root := parseSource(t, `def outer(xs):
+    def inner():
+        return [x for x in xs]
+    async def fetch():
+        return lambda: list(x for x in xs)
+    class Values:
+        items = {x for x in xs}
+    return inner()
+`)
+	outer := root.Body[0]
+	for scope, want := range map[*parser.Node]int{
+		root: 0, outer: 0, outer.Body[0]: 1, outer.Body[1]: 2, outer.Body[2]: 1,
+	} {
+		if got := CalculateMaxNestingDepth(scope); got.MaxDepth != want {
+			t.Errorf("%s: depth %d, want %d", scope, got.MaxDepth, want)
+		}
+	}
+}
+
+func TestNestingDepthAliasedHeader(t *testing.T) {
+	scope := parseSource(t, `def f(xs):
+    if [x for x in xs]:
+        pass
+    for x in [y for y in xs]:
+        pass
+`).Body[0]
+	// A structural child can also be exposed through a generic slot.
+	branch, loop := scope.Body[0], scope.Body[1]
+	branch.Children = append(branch.Children, branch.Test)
+	loop.Children = append(loop.Children, loop.Iter)
+	if got := CalculateMaxNestingDepth(scope); got.MaxDepth != 1 || got.DeepestNestingLine != 2 {
+		t.Fatalf("aliased headers changed the depth: %+v", got)
+	}
+}

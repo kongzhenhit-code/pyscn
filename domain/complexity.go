@@ -331,6 +331,9 @@ type ComplexityResponse struct {
 	// the release and report schema. Missing means the rules are unknown.
 	CyclomaticRevision int `json:"cyclomatic_revision,omitempty" yaml:"cyclomatic_revision,omitempty"`
 
+	// NestingRevision identifies the separate nesting-depth traversal rules.
+	NestingRevision int `json:"nesting_revision,omitempty" yaml:"nesting_revision,omitempty"`
+
 	// Warnings and issues
 	Warnings []string          `json:"warnings" yaml:"warnings"`
 	Errors   []string          `json:"errors" yaml:"errors"`

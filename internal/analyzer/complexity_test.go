@@ -557,6 +557,27 @@ func TestCalculateComplexity_ComprehensionsCountWherePlaced(t *testing.T) {
 	}
 }
 
+func TestCalculateComplexity_ComprehensionComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, expression     string
+		cc, cognitive, depth int
+	}{
+		{"dictionary in keyword", "dict(result={ # mapping\n k: [v for v in row if v] for k, row in data})", 4, 0, 2},
+		{"list", "[ # comment\n x if x else 0 for x in data]", 3, 1, 1},
+		{"set", "{ # comment\n x if x else 0 for x in data}", 3, 1, 1},
+		{"generator", "sum( # comment\n x if x else 0 for x in data)", 3, 1, 1},
+		{"async clauses", "[ # comment\n [v for v in row if v] async for row in data if row for x in row if x]", 7, 0, 2},
+		{"clause comments", "[x for # target\n        x in # iterable\n        data if # test\n        x # next filter\n        if (x if x else 0)]", 5, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := calculateFunctionComplexityForSource(t, "async def f(data):\n    return "+tc.expression+"\n", "f")
+			if got.Complexity != tc.cc || got.CognitiveComplexity != tc.cognitive || got.NestingDepth != tc.depth {
+				t.Fatalf("cc, cognitive, depth = %d, %d, %d; want %d, %d, %d", got.Complexity, got.CognitiveComplexity, got.NestingDepth, tc.cc, tc.cognitive, tc.depth)
+			}
+		})
+	}
+}
+
 func TestCalculateComplexity_DictionaryUnpacking(t *testing.T) {
 	cases := []struct {
 		name, expression string

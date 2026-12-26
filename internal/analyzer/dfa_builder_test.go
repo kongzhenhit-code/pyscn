@@ -113,7 +113,8 @@ out = {**{x: y + offset for x in x if accept(x) for y in rows[x] if y}, y: x}
 
 func TestDFABuilderNestedUnpackingScopes(t *testing.T) {
 	cfg := buildCFGForDFA(t, `
-out = {**{entry: dict((key, val) for key, val in pairs(entry)) for entry in rows}}
+out = {**{  # Index each row
+    entry: dict((key, val) for key, val in pairs(entry)) for entry in rows}}
 `)
 	info, err := NewDFABuilder().Build(cfg)
 	require.NoError(t, err)

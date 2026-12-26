@@ -1009,11 +1009,13 @@ func TestComplexityService_CyclomaticRevision(t *testing.T) {
 				Schema     int `json:"schema_version"`
 				Complexity struct {
 					Revision int `json:"cyclomatic_revision"`
+					Nesting  int `json:"nesting_revision"`
 				} `json:"complexity"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &report))
 			require.Equal(t, 2, report.Schema)
-			require.Equal(t, 3, report.Complexity.Revision)
+			require.Equal(t, 4, report.Complexity.Revision)
+			require.Equal(t, 2, report.Complexity.Nesting)
 		})
 	}
 }
@@ -1028,5 +1030,20 @@ func TestComplexityService_UnknownCyclomaticRevision(t *testing.T) {
 		raw, err := json.Marshal(response)
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), "cyclomatic_revision")
+		require.NotContains(t, string(raw), "nesting_revision")
 	}
+}
+
+func TestComplexityService_NestingInReturnValue(t *testing.T) {
+	path := createTestFile(t, t.TempDir(), "orders.py", "def totals(rows):\n    return [\n        sum(v for v in row)\n        for row in rows\n    ]\n")
+	req := newDefaultComplexityRequest(path)
+	req.NestingDepthThreshold = 1
+	report, err := NewComplexityService().Analyze(context.Background(), req)
+	require.NoError(t, err)
+	fn := findFunctionComplexity(report.Functions, "totals")
+	require.NotNil(t, fn)
+	require.Equal(t, 3, fn.Metrics.Complexity)
+	require.Equal(t, 2, fn.Metrics.NestingDepth)
+	require.Equal(t, 3, fn.Metrics.DeepestNestingLine)
+	require.Equal(t, domain.RiskLevelHigh, fn.RiskLevel)
 }

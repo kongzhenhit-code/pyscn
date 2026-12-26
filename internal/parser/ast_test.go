@@ -857,6 +857,32 @@ func TestComprehensionIteratorAndTargetFields(t *testing.T) {
 	}
 }
 
+func TestComprehensionBodyAfterComment(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		kind         NodeType
+		names        []string
+	}{
+		{"list", "[# comment\n value for value in data]", NodeListComp, []string{"value"}},
+		{"set", "{# comment\n transform(x) for x in data}", NodeSetComp, []string{"transform", "x"}},
+		{"dict", "{# first\n # second\n key: # pair\n value for key, value in data}", NodeDictComp, []string{"key", "value"}},
+		{"generator", "(# comment\n value for value in data)", NodeGeneratorExp, []string{"value"}},
+		{"generator argument", "max(# comment\n value for value in data)", NodeGeneratorExp, []string{"value"}},
+		{"continuation", "[\\\n value for value in data]", NodeListComp, []string{"value"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := New().Parse(context.Background(), []byte(tc.source))
+			require.NoError(t, err)
+			expressions := parsed.AST.FindByType(tc.kind)
+			require.Len(t, expressions, 1)
+			body, ok := expressions[0].Value.(*Node)
+			require.True(t, ok)
+			require.Same(t, expressions[0], body.Parent)
+			require.ElementsMatch(t, tc.names, collectNameLeaves(body))
+		})
+	}
+}
+
 func TestDictionaryUnpackingTraversal(t *testing.T) {
 	const source = `result = {first: one, **defaults, second: two, **(extra if active else fallback), **last}`
 	parsed, err := New().Parse(context.Background(), []byte(source))
