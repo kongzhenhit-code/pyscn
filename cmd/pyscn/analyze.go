@@ -43,6 +43,7 @@ type AnalyzeCommand struct {
 
 	// Quick filters
 	minComplexity   int
+	reportUnchanged bool
 	minSeverity     string
 	cloneSimilarity float64
 	minCBO          int
@@ -158,6 +159,7 @@ Examples:
 
 	// Quick filter flags
 	cmd.Flags().IntVar(&c.minComplexity, "min-complexity", 0, "Minimum complexity to report (default: 1)")
+	cmd.Flags().BoolVar(&c.reportUnchanged, "report-unchanged", true, "Include complexity-1 scopes in the complexity report (overrides complexity.report_unchanged)")
 	cmd.Flags().StringVar(&c.minSeverity, "min-severity", "", "Minimum dead code severity: critical, warning, info (default: warning)")
 	cmd.Flags().Float64Var(&c.cloneSimilarity, "clone-threshold", 0, "Minimum similarity for clone detection, 0.0-1.0 (default: 0.65)")
 	cmd.Flags().StringVar(&c.cloneGroupMode, "clone-group-mode", "", fmt.Sprintf("Clone grouping strategy: %s (default: %s)", strings.Join(domain.CloneGroupModes, ", "), domain.DefaultCloneGroupMode))
@@ -199,6 +201,9 @@ func (c *AnalyzeCommand) runAnalyze(cmd *cobra.Command, args []string) error {
 
 	// Create use case configuration
 	config := c.createUseCaseConfig()
+	if cmd.Flags().Changed("report-unchanged") {
+		config.ReportUnchanged = domain.BoolPtr(c.reportUnchanged)
+	}
 
 	// Build the analyze use case
 	useCase, err := c.buildAnalyzeUseCase(cmd)

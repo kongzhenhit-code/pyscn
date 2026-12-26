@@ -192,10 +192,9 @@ def review(current, baseline=None, top=5, renames=()):
     return "\n".join(lines)
 
 
-def scan(directory):
-    if not directory.is_dir():
-        raise ValueError(f"目录不存在或不可用，{directory}")
-    command = ["pyscn", "analyze", "--select", "complexity", "--json", "--output", "-", "."]
+def run_scan(directory, *options):
+    command = ["pyscn", "analyze", "--select", "complexity", "--min-complexity", "1"]
+    command.extend([*options, "--json", "--output", "-", "."])
     try:
         return subprocess.run(
             command, cwd=directory, capture_output=True, check=True, timeout=120
@@ -206,7 +205,39 @@ def scan(directory):
         raise ValueError("pyscn 扫描超过 120 秒，可改用 --report 读取报告") from exc
     except subprocess.CalledProcessError as exc:
         details = exc.stderr.decode(errors="replace").strip()[:500]
+        if "--report-unchanged" in options:
+            raise ValueError(
+                "无法补全圈复杂度为 1 的记录，请使用支持 --report-unchanged 的 pyscn"
+                f" 或在项目中设置 report_unchanged = true。{details}"
+            ) from exc
         raise ValueError(f"pyscn 运行失败（退出码 {exc.returncode}）{details}") from exc
+
+
+def hidden_simple_scopes(raw):
+    match json.loads(raw):
+        case {
+            "schema_version": 2,
+            "complexity": {
+                "config": {"report_unchanged": False},
+                "summary": {"total_functions": total},
+                "functions": list() as rows,
+            },
+        }:
+            return type(total) is int and total > len(rows)
+    return False
+
+
+def scan(directory):
+    if not directory.is_dir():
+        raise ValueError(f"目录不存在或不可用，{directory}")
+    raw = run_scan(directory)
+    # Older scanners lack --report-unchanged. Request it only when the
+    # project filter actually hid scopes, preserving all other settings.
+    if hidden_simple_scopes(raw):
+        raw = run_scan(directory, "--report-unchanged")
+        if hidden_simple_scopes(raw):
+            raise ReportError("pyscn 仍隐藏了圈复杂度为 1 的记录，请设置 report_unchanged = true")
+    return raw
 
 
 def main(argv=None):

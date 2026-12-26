@@ -174,11 +174,83 @@ class ReviewTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             review.main(["."])
         self.assertIn("found", output.getvalue())
-        self.assertEqual(
-            run.call_args.args[0],
-            ["pyscn", "analyze", "--select", "complexity", "--json", "--output", "-", "."],
+        run.assert_called_once_with(
+            [
+                "pyscn",
+                "analyze",
+                "--select",
+                "complexity",
+                "--min-complexity",
+                "1",
+                "--json",
+                "--output",
+                "-",
+                ".",
+            ],
+            cwd=Path("."),
+            capture_output=True,
+            check=True,
+            timeout=120,
         )
-        self.assertEqual(run.call_args.kwargs["cwd"], Path("."))
+
+    def test_complete_scan_needs_no_retry_even_if_filter_is_configured(self):
+        raw = report(
+            complexity={
+                "config": {"report_unchanged": False},
+                "summary": {"total_functions": 1},
+                "functions": [function("choose")],
+            }
+        ).encode()
+        with patch.object(review, "run_scan", return_value=raw) as run:
+            self.assertEqual(review.scan(Path(".")), raw)
+            run.assert_called_once_with(Path("."))
+
+    @patch.object(subprocess, "run")
+    def test_directory_baseline_recovers_hidden_definitions(self, run):
+        simple = function("read", 1, 0, 0, "low", line=1)
+        current = function("read", 13, line=8)
+        filtered = report(
+            complexity={
+                "config": {"report_unchanged": False},
+                "summary": {"total_functions": 2},
+                "functions": [current],
+            }
+        )
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, stdout=raw.encode())
+            for raw in (filtered, report(simple, current))
+        ]
+        baseline = report(simple, function("read", 12, line=8)).encode()
+        with (
+            patch.object(Path, "read_bytes", return_value=baseline),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            review.main([".", "--baseline", "before.json"])
+        self.assertIn("圈复杂度 12 → 13", output.getvalue())
+        self.assertEqual(run.call_count, 2)
+        first, retry = run.call_args_list
+        self.assertEqual(retry.kwargs, first.kwargs)
+        command = first.args[0].copy()
+        command.insert(command.index("--json"), "--report-unchanged")
+        self.assertEqual(retry.args[0], command)
+
+    @patch.object(subprocess, "run")
+    def test_unsupported_or_ineffective_retry_never_returns_filtered_scan(self, run):
+        raw = report(
+            complexity={
+                "config": {"report_unchanged": False},
+                "summary": {"total_functions": 1},
+                "functions": [],
+            }
+        ).encode()
+        hidden = subprocess.CompletedProcess([], 0, stdout=raw)
+        for retry in (hidden, subprocess.CalledProcessError(1, "pyscn", stderr=b"unsupported")):
+            with (
+                self.subTest(retry=retry),
+                self.assertRaisesRegex(ValueError, "report_unchanged = true"),
+            ):
+                run.side_effect = [hidden, retry]
+                review.scan(Path("."))
 
     @patch.object(subprocess, "run")
     def test_saved_reports_need_no_binary(self, run):
