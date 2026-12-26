@@ -1,4 +1,4 @@
-"""Compare only the thresholds used by ComplexityConfig.AssessRiskLevel."""
+"""Compare explicit recursion settings and the thresholds used by AssessRiskLevel."""
 
 import io
 import json
@@ -62,6 +62,43 @@ class ThresholdTests(unittest.TestCase):
         before = report(function("fee", path="a.py"), request=old)
         after = report(function("fee", path="b.py"), config=new)
         self.assertIn("medium_threshold", self.compare(before, after, "--rename", "a.py", "b.py"))
+
+    def test_recursive_drift_is_rejected_in_both_directions(self):
+        tree = report(function("fee", path="src/pricing.py"), config={"recursive": True})
+        flat = report(request={"recursive": False})
+        for before, after in ((tree, flat), (flat, tree)):
+            for directory in (False, True):
+                with self.subTest(before=before, directory=directory):
+                    message = self.compare(before, after, directory=directory)
+                    self.assertIn("递归设置", message)
+                    self.assertIn("recursive", message)
+                    self.assertNotIn("风险阈值", message)
+
+    def test_recursion_is_checked_on_rename_even_if_file_counts_match(self):
+        before = report(function("fee", path="a.py"), request={"recursive": False})
+        after = report(function("fee", path="b.py"), config={"recursive": True})
+        self.assertIn("recursive", self.compare(before, after, "--rename", "a.py", "b.py"))
+
+    def test_missing_recursion_and_removed_files_do_not_imply_a_setting_change(self):
+        for flag in (False, True):
+            settings = {"recursive": flag}
+            before = report(
+                function("fee", path="src/pricing.py"), config=settings, request=settings
+            )
+            for after in (report(), report(request=settings)):
+                self.assertIn("共 0 个", self.compare(before, after))
+            self.assertIn("基线未见", self.compare(report(), before))
+
+    def test_recursion_must_be_boolean_and_consistent_within_each_report(self):
+        for value in (0, 1, "false", None, [], {}):
+            for field in ("config", "request"):
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaisesRegex(review.ReportError, "recursive"),
+                ):
+                    review.parse_report(report(**{field: {"recursive": value}}))
+        with self.assertRaisesRegex(review.ReportError, "recursive"):
+            review.parse_report(report(config={"recursive": True}, request={"recursive": False}))
 
     def test_missing_legacy_fields_and_presentation_options_do_not_imply_drift(self):
         before = report(function("fee", 19), config={"low_threshold": 9, "sort_by": "risk"})

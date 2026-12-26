@@ -29,7 +29,9 @@ python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" 
 
 比较时会核对两份报告都记录的风险阈值，范围包括 `low_threshold`、`medium_threshold`、`cognitive_complexity_threshold` 和 `nesting_depth_threshold`。例如，圈复杂度从 19 升到 20 时，若同时把中风险上限从 19 改成 22，同一个函数的评级可能从高风险变为中风险。助手会列出阈值差异并返回 2。若项目确实更新了标准，请用新阈值重新扫描两个版本。
 
-助手从 `complexity.config` 和 `complexity.request` 读取阈值，出现非法值或同一报告的两处记录不一致时也会返回 2。旧报告缺少的阈值不参与核对。请自行确认扫描范围和排除规则一致。
+如果两份报告都记录了 `recursive`，助手也会核对递归设置。设置不同时返回 2，请使用一致的设置重新扫描两个版本。递归设置相同仍需核对扫描根目录和文件筛选规则。助手不会根据文件增删推断扫描范围变化。
+
+助手从 `complexity.config` 和 `complexity.request` 读取上述设置。出现非法值或同一报告的两处记录不一致时也会返回 2。旧报告缺少的设置不参与核对。
 
 ```sh
 python3 quality_agent/review.py --report after.json --baseline before.json

@@ -98,7 +98,7 @@ def parse_report(raw):
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
-    return FunctionReport(index_functions(functions), risk_thresholds(data["complexity"]))
+    return FunctionReport(index_functions(functions), comparison_settings(data["complexity"]))
 
 
 RISK_THRESHOLDS = (
@@ -109,38 +109,46 @@ RISK_THRESHOLDS = (
 )
 
 
-def risk_thresholds(section):
+def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
-    thresholds = {}
+    values = {}
     for field in ("config", "request"):
         settings = section.get(field, {})
         if not isinstance(settings, dict):
             raise ReportError(f"complexity.{field} 必须是对象")
-        for key in RISK_THRESHOLDS:
+        for key in (*RISK_THRESHOLDS, "recursive"):
             if key not in settings:
                 continue
             value = settings[key]
-            if type(value) is not int or value < 1:
+            if key == "recursive":
+                if type(value) is not bool:
+                    raise ReportError(f"complexity.{field}.recursive 必须是布尔值")
+            elif type(value) is not int or value < 1:
                 raise ReportError(f"complexity.{field}.{key} 必须是正整数")
-            if thresholds.setdefault(key, value) != value:
+            if values.setdefault(key, value) != value:
                 raise ReportError(f"complexity.config 与 complexity.request 的 {key} 不一致")
-    low = thresholds.get("low_threshold")
-    medium = thresholds.get("medium_threshold")
+    low = values.get("low_threshold")
+    medium = values.get("medium_threshold")
     if low is not None and medium is not None and low >= medium:
         raise ReportError("medium_threshold 必须大于 low_threshold")
-    return thresholds
+    return values
 
 
 class FunctionReport(dict):
-    def __init__(self, functions, thresholds):
+    def __init__(self, functions, settings):
         super().__init__(functions)
-        self.thresholds = thresholds
+        self.settings = settings
 
 
-def check_thresholds(current, baseline):
+def check_settings(current, baseline):
     if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
         return
-    before, after = baseline.thresholds, current.thresholds
+    before, after = baseline.settings, current.settings
+    if "recursive" in before and "recursive" in after and before["recursive"] != after["recursive"]:
+        old, new = str(before["recursive"]).lower(), str(after["recursive"]).lower()
+        raise ReportError(
+            f"基线与当前报告的递归设置不同，recursive {old} → {new}。请用相同递归设置重新扫描两个版本"
+        )
     changes = [
         f"{key} {before[key]} → {after[key]}"
         for key in RISK_THRESHOLDS
@@ -199,7 +207,7 @@ def align_baseline(current, baseline, mapping):
 
 
 def candidates(current, baseline):
-    check_thresholds(current, baseline)
+    check_settings(current, baseline)
     ranked = []
     for key, fn in current.items():
         if fn.risk == "low":
@@ -236,7 +244,7 @@ def review(current, baseline=None, top=5, renames=()):
     if renames:
         if baseline is None:
             raise ValueError("--rename 需要同时指定 --baseline")
-        check_thresholds(current, baseline)
+        check_settings(current, baseline)
         baseline = align_baseline(current, baseline, rename_map(renames))
     ranked = candidates(current, baseline)
     scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
