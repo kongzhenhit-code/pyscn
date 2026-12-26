@@ -242,6 +242,7 @@ func (s *ComplexityServiceImpl) analyzeProjectFile(file *ProjectFile, req domain
 func (s *ComplexityServiceImpl) calculateScopeComplexities(filePath string, cfgs analyzer.ControlFlowGraphs, complexityConfig *config.ComplexityConfig, req domain.ComplexityRequest, rawMetrics *analyzer.RawMetricsResult) ([]domain.FunctionComplexity, []string) {
 	var scopes []domain.FunctionComplexity
 	var warnings []string
+	dispatchKeys := analyzer.SingleDispatchKeys(cfgs)
 
 	for _, scopedCFG := range cfgs {
 		functionName := scopedCFG.Scope.Name
@@ -263,6 +264,7 @@ func (s *ComplexityServiceImpl) calculateScopeComplexities(filePath string, cfgs
 			Name:        functionName,
 			ScopeKind:   scopedCFG.Scope.Kind,
 			IsOverload:  result.IsOverload,
+			DispatchKey: dispatchKeys[cfg],
 			FilePath:    filePath,
 			StartLine:   result.StartLine,
 			StartColumn: result.StartCol,

@@ -109,6 +109,64 @@ class Example:
 	assert.ElementsMatch(t, []int{6, 8, 14}, signatures)
 }
 
+func TestComplexityService_SingleDispatchKeys(t *testing.T) {
+	filePath := t.TempDir() + "/dispatch.py"
+	source := `import functools as ft
+from functools import singledispatch as generic
+
+@generic
+def render(x): return str(x)
+
+@render.register(list)
+def _(x: list[int]):
+    def normalize(): return x
+    return normalize()
+
+@render.register
+def _(x: str):
+    def normalize(): return x.strip()
+    return normalize()
+
+class Reader:
+    @ft.singledispatchmethod
+    def read(self, x): return x
+
+    @read.register
+    def _(self, x: int): return str(x)
+
+    @read.register(models.Event)
+    async def _(self, x): return x.name
+
+class Factory:
+    @ft.singledispatchmethod
+    @classmethod
+    def build(cls, x): return cls(x)
+
+    @build.register
+    @classmethod
+    def _(cls, x: bytes): return cls(x.decode())
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(response.Functions)
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &rows))
+	require.Len(t, rows, 11)
+	assert.Equal(t, len(rows), response.Summary.TotalFunctions)
+	var marked []string
+	for _, row := range rows {
+		if key, ok := row["dispatch_key"]; ok {
+			marked = append(marked, fmt.Sprintf("%s %s", row["name"], key))
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"_ render:list", "_.normalize render:list", "_ render:str", "_.normalize render:str",
+		"Reader._ read:int", "Reader._ read:models.Event", "Factory._ build:bytes",
+	}, marked)
+}
+
 func TestComplexityService_Analyze(t *testing.T) {
 	service := NewComplexityService()
 	ctx := context.Background()

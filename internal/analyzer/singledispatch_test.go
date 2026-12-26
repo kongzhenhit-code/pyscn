@@ -1,0 +1,32 @@
+package analyzer
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestSingleDispatchKeysRejectAmbiguousRegistrations(t *testing.T) {
+	const generic = "from functools import singledispatch\n@singledispatch\ndef render(x): return x\n"
+	const registered = "@render.register(int)\ndef _(x): return x\n"
+	for name, source := range map[string]string{
+		"ordinary registry":   "from handlers import render\n" + registered,
+		"custom decorator":    "from handlers import singledispatch\n@singledispatch\ndef render(x): return x\n" + registered,
+		"relative import":     "from .functools import singledispatch\n@singledispatch\ndef render(x): return x\n" + registered,
+		"rebound decorator":   "from functools import singledispatch\ndef singledispatch(f): return f\n@singledispatch\ndef render(x): return x\n" + registered,
+		"rebound dispatcher":  generic + "render = another_registry\n" + registered,
+		"conditional binding": generic + "if flag:\n    render = another_registry\n" + registered,
+		"shadowing import":    generic + "from handlers import render\n" + registered,
+		"foreign attribute":   generic + "@other.render.register(int)\ndef _(x): return x\n",
+		"dynamic type":        generic + "@render.register(choose())\ndef _(x): return x\n",
+		"union annotation":    generic + "@render.register\ndef _(x: int | str): return x\n",
+		"missing annotation":  generic + "@render.register\ndef _(x): return x\n",
+		"stacked":             generic + "@render.register(str)\n" + registered,
+	} {
+		t.Run(name, func(t *testing.T) {
+			graphs, err := NewCFGBuilder().BuildAll(parseSource(t, source))
+			require.NoError(t, err)
+			require.Empty(t, SingleDispatchKeys(graphs))
+		})
+	}
+}

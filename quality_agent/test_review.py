@@ -134,6 +134,47 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(review.ReportError, "复杂度指标"):
             parse(dict(function("read", -1, risk="low"), is_overload=True))
 
+    def test_dispatch_implementations_follow_owner_and_type_not_order(self):
+        def implementation(key, cc, line):
+            risk = "low" if cc < 10 else "medium" if cc < 20 else "high"
+            return dict(function("_", cc, line=line, risk=risk), dispatch_key=key)
+
+        old = parse(
+            implementation("render:int", 24, 3),
+            implementation("render:str", 19, 40),
+            implementation("check:str", 22, 80),
+        )
+        reordered = parse(
+            implementation("check:str", 22, 3),
+            implementation("render:str", 19, 40),
+            implementation("render:int", 24, 80),
+        )
+        self.assertEqual(review.candidates(reordered, old), [])
+        worse = parse(implementation("render:str", 20, 3))
+        self.assertIn("圈复杂度 19 → 20", review.review(worse, old))
+        better = parse(implementation("render:bytes", 2, 3), implementation("render:int", 20, 10))
+        self.assertEqual(review.candidates(better, old), [])
+        self.assertIn("· 基线未见", review.review(parse(implementation("other:int", 20, 3)), old))
+
+    def test_nested_dispatch_keys_survive_file_renames(self):
+        old = parse(
+            dict(function("Reader._.normalize", 24, line=3), dispatch_key="read:int"),
+            dict(function("Reader._.normalize", 19, line=40), dispatch_key="read:models.Event"),
+        )
+        moved = function("Reader._.normalize", 20, line=3, path="new.py")
+        current = parse(dict(moved, dispatch_key="read:models.Event"))
+        output = review.review(current, old, renames=[("src/app.py", "new.py")])
+        self.assertIn("圈复杂度 19 → 20", output)
+        self.assertIn("原位置 `src/app.py:40`", output)
+
+    def test_dispatch_metadata_must_be_explicit_and_well_formed(self):
+        old = parse(function("_", 24))
+        current = parse(dict(function("_", 20), dispatch_key="render:int"))
+        self.assertIn("· 基线未见", review.review(current, old))
+        for key in (None, 1, "", "render", "render:", "render:.int", "render:int|str", "a:b:c"):
+            with self.subTest(key=key), self.assertRaisesRegex(review.ReportError, "dispatch_key"):
+                parse(dict(function("_"), dispatch_key=key))
+
     def test_rename_preserves_qualified_names_and_definition_order(self):
         old = parse(
             function("Parser.read", 14, line=21),

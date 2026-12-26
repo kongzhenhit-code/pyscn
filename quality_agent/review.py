@@ -42,6 +42,21 @@ class Function:
         return "用参数化测试覆盖各分支，再把独立的处理步骤拆成小函数。"
 
 
+def definition_role(row):
+    is_overload = row.get("is_overload", False)
+    if not isinstance(is_overload, bool):
+        raise ReportError("is_overload 必须是布尔值")
+    if "dispatch_key" not in row:
+        return is_overload, None
+    key = row["dispatch_key"]
+    if not isinstance(key, str):
+        raise ReportError("dispatch_key 必须是字符串")
+    owner, _, argument = key.partition(":")
+    if not owner.isidentifier() or not all(part.isidentifier() for part in argument.split(".")):
+        raise ReportError("dispatch_key 需为分派函数名和类型名，例如 render:str")
+    return is_overload, key
+
+
 def parse_function(row):
     metrics = row["metrics"]
     path, name = row["file_path"], row["name"]
@@ -93,21 +108,18 @@ def parse_report(raw):
                 continue
             if row["scope_kind"] != "function":
                 raise ReportError("未知作用域")
-            is_overload = row.get("is_overload", False)
-            if not isinstance(is_overload, bool):
-                raise ReportError("is_overload 必须是布尔值")
-            functions.append((parse_function(row), is_overload))
+            functions.append((parse_function(row), definition_role(row)))
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
-    # Only explicit overloads get a separate sequence. Legacy reports keep
-    # the original ordering, even for short, low-complexity definitions.
+    # Signatures and distinct single-dispatch registrations have their own
+    # sequences. Unmarked definitions keep the original ordering.
     seen = Counter()
     result = {}
-    for fn, is_overload in sorted(functions, key=lambda item: item[0].line):
-        identity = fn.path, fn.name, is_overload
+    for fn, role in sorted(functions, key=lambda item: item[0].line):
+        identity = fn.path, fn.name, role
         seen[identity] += 1
         result[(*identity, seen[identity])] = fn
     return result
@@ -143,8 +155,8 @@ def align_baseline(current, baseline, mapping):
     if conflicts:
         raise ValueError(f"--rename 与未映射文件冲突，{min(conflicts)}")
     return {
-        (mapping.get(path, path), name, is_overload, occurrence): fn
-        for (path, name, is_overload, occurrence), fn in baseline.items()
+        (mapping.get(path, path), name, role, occurrence): fn
+        for (path, name, role, occurrence), fn in baseline.items()
     }
 
 
