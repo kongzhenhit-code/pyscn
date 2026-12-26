@@ -984,7 +984,7 @@ func TestComplexityService_ResponseMetadata(t *testing.T) {
 func TestComplexityService_CyclomaticRevision(t *testing.T) {
 	ctx := context.Background()
 	service := NewComplexityService()
-	path := createTestFile(t, t.TempDir(), "orders.py", "def ready(xs):\n    return [x for x in xs if x.paid if x.packed]\n")
+	path := createTestFile(t, t.TempDir(), "orders.py", "def ready(xs):\n    return {**{x.id: x for x in xs if x.paid if x.packed}}\n")
 	req := newDefaultComplexityRequest(path)
 	regular, err := service.Analyze(ctx, req)
 	require.NoError(t, err)
@@ -1013,7 +1013,7 @@ func TestComplexityService_CyclomaticRevision(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(raw, &report))
 			require.Equal(t, 2, report.Schema)
-			require.Equal(t, 2, report.Complexity.Revision)
+			require.Equal(t, 3, report.Complexity.Revision)
 		})
 	}
 }

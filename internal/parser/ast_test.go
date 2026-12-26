@@ -857,6 +857,31 @@ func TestComprehensionIteratorAndTargetFields(t *testing.T) {
 	}
 }
 
+func TestDictionaryUnpackingTraversal(t *testing.T) {
+	const source = `result = {first: one, **defaults, second: two, **(extra if active else fallback), **last}`
+	parsed, err := New().Parse(context.Background(), []byte(source))
+	require.NoError(t, err)
+	for _, root := range []*Node{parsed.AST, parsed.AST.Copy(), CloneNode(parsed.AST)} {
+		dicts := root.FindByType(NodeDict)
+		require.Len(t, dicts, 1)
+		dict := dicts[0]
+		children := dict.GetChildren()
+		require.Len(t, children, 7)
+		for i, child := range children {
+			require.Same(t, dict, child.Parent)
+			require.Same(t, dict.Children[i], child)
+		}
+		for i, name := range map[int]string{0: "first", 1: "one", 3: "second", 4: "two"} {
+			require.Equal(t, name, children[i].Name)
+		}
+		require.Equal(t, []string{"defaults"}, collectNameLeaves(children[2]))
+		require.Len(t, children[5].FindByType(NodeIfExp), 1)
+		require.ElementsMatch(t, []string{"extra", "active", "fallback"}, collectNameLeaves(children[5]))
+		require.Equal(t, []string{"last"}, collectNameLeaves(children[6]))
+		require.Len(t, dict.FindByType(NodeName), 9)
+	}
+}
+
 func TestComprehensionFilterTraversal(t *testing.T) {
 	const source = `[x for x in xs if first if # check another condition
     second if third for y in ys if fourth if fifth]`

@@ -1203,7 +1203,14 @@ func (b *ASTBuilder) buildDict(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child != nil && child.Type() == "pair" {
+		if child == nil {
+			continue
+		}
+		switch child.Type() {
+		case "dictionary_splat":
+			// Keep **expr intact, as in a call, at its position among the pairs.
+			node.AddChild(b.buildNode(child))
+		case "pair":
 			if key := b.getChildByFieldName(child, "key"); key != nil {
 				node.AddChild(b.buildNode(key))
 			}

@@ -72,6 +72,59 @@ func assertSingleDefKind(t *testing.T, chain *DefUseChain, kind DefUseKind) {
 	assert.Equal(t, kind, chain.Defs[0].Kind)
 }
 
+func TestDFABuilderDictionaryUnpacking(t *testing.T) {
+	cfg := buildCFGForDFA(t, `
+out = {key: value, **defaults, **(primary if enabled else fallback), **defaults}
+`)
+	info, err := NewDFABuilder().Build(cfg)
+	require.NoError(t, err)
+	for _, name := range []string{"key", "value", "primary", "enabled", "fallback"} {
+		require.Len(t, requireDFAChain(t, info, name).Uses, 1, name)
+	}
+	require.Len(t, requireDFAChain(t, info, "defaults").Uses, 2)
+}
+
+func TestDFABuilderDictionaryUnpackingComprehension(t *testing.T) {
+	cfg := buildCFGForDFA(t, `
+out = {**{key: adjust(value) for key, value in items if key if include(value)}}
+`)
+	info, err := NewDFABuilder().Build(cfg)
+	require.NoError(t, err)
+	for _, name := range []string{"items", "include", "adjust"} {
+		require.Len(t, requireDFAChain(t, info, name).Uses, 1, name)
+	}
+	require.NotContains(t, info.Chains, "key")
+	require.NotContains(t, info.Chains, "value")
+}
+
+func TestDFABuilderDictionaryUnpackingScope(t *testing.T) {
+	cfg := buildCFGForDFA(t, `
+out = {**{x: y + offset for x in x if accept(x) for y in rows[x] if y}, y: x}
+`)
+	info, err := NewDFABuilder().Build(cfg)
+	require.NoError(t, err)
+	// Read the outer x in the first iterable and in the final value.
+	// Comprehension bindings do not affect the ordinary pair y: x.
+	require.Len(t, requireDFAChain(t, info, "x").Uses, 2)
+	for _, name := range []string{"y", "offset", "accept", "rows"} {
+		require.Len(t, requireDFAChain(t, info, name).Uses, 1, name)
+	}
+}
+
+func TestDFABuilderNestedUnpackingScopes(t *testing.T) {
+	cfg := buildCFGForDFA(t, `
+out = {**{entry: dict((key, val) for key, val in pairs(entry)) for entry in rows}}
+`)
+	info, err := NewDFABuilder().Build(cfg)
+	require.NoError(t, err)
+	for _, name := range []string{"dict", "pairs", "rows"} {
+		require.Len(t, requireDFAChain(t, info, name).Uses, 1, name)
+	}
+	for _, name := range []string{"key", "val", "entry"} {
+		require.NotContains(t, info.Chains, name)
+	}
+}
+
 func TestDFABuilder(t *testing.T) {
 	t.Run("Build_NilCFG", func(t *testing.T) {
 		builder := NewDFABuilder()

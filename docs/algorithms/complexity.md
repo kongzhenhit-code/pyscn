@@ -251,7 +251,16 @@ def available(orders):
     return [order for order in orders if order.paid if order.in_stock]
 ```
 
-A conditional expression or another comprehension in either filter contributes its own decisions. Earlier reports could omit all but the final filter on each loop. When comparing revisions, rescan both versions with the same analyzer so this counting change does not appear as a regression in unchanged Python code.
+A conditional expression or another comprehension in either filter contributes its own decisions. Counting revision 2 started including every filter on a loop.
+
+Revision 3 also visits each unpacked mapping in a dictionary literal. In the function below, the base path, conditional expression, loop and two filters give a cyclomatic complexity of 5. The `**` operators themselves add no decisions.
+
+```python
+def combine(defaults, enabled, orders):
+    return {**(defaults if enabled else {}), **{o.id: o for o in orders if o.paid if o.in_stock}}
+```
+
+When comparing code versions, rescan both with the same analyzer. Reports with different `complexity.cyclomatic_revision` values use different counting rules, so even unchanged code can appear to regress.
 
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
 

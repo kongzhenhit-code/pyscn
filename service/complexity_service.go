@@ -106,8 +106,9 @@ func (r *complexityFileResults) empty() bool {
 }
 
 // Bump only when the cyclomatic counting rules change. Revision 2 counts
-// every if filter in a comprehension, including successive filters.
-const cyclomaticRevision = 2
+// every comprehension filter. Revision 3 also counts decisions in **expr
+// operands of dictionary displays.
+const cyclomaticRevision = 3
 
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.

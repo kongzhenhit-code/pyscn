@@ -420,7 +420,7 @@ func (b *pythonRefExtractor) extractUsesFromExpression(expr *parser.Node, block 
 		}
 
 	case parser.NodeDict:
-		// Dict literal - keys and values are uses
+		// Entries include both ordinary key/value pairs and ** operands.
 		for _, child := range expr.GetChildren() {
 			uses = append(uses, b.extractUsesFromExpression(child, block, stmt, pos)...)
 		}
@@ -447,6 +447,13 @@ func (b *pythonRefExtractor) extractUsesFromExpression(expr *parser.Node, block 
 			uses = append(uses, b.extractUsesFromExpression(value, block, stmt, pos)...)
 		}
 
+	case parser.NodeDictComp, parser.NodeListComp, parser.NodeSetComp, parser.NodeGeneratorExp:
+		// A comprehension inside another expression has no separate CFG blocks.
+		if expr != stmt && expr != nodeValue(stmt) {
+			return b.embeddedComprehensionUses(expr, block, stmt, pos)
+		}
+		fallthrough
+
 	default:
 		// For other expression types, recursively process children
 		for _, child := range expr.GetChildren() {
@@ -454,6 +461,38 @@ func (b *pythonRefExtractor) extractUsesFromExpression(expr *parser.Node, block 
 		}
 	}
 
+	return uses
+}
+
+// embeddedComprehensionUses keeps loop-local names out of the enclosing
+// statement's reads. Each iterable is evaluated before binding its target.
+func (b *pythonRefExtractor) embeddedComprehensionUses(expr *parser.Node, block *BasicBlock, stmt *parser.Node, pos int) []*VarReference {
+	local := make(map[string]bool)
+	var uses []*VarReference
+	read := func(part *parser.Node) {
+		for _, ref := range b.extractUsesFromExpression(part, block, stmt, pos) {
+			if !local[ref.Name] {
+				uses = append(uses, ref)
+			}
+		}
+	}
+	for _, clause := range expr.Children {
+		if clause == nil || clause.Type != parser.NodeComprehension {
+			continue
+		}
+		read(clause.Iter)
+		for _, def := range b.extractForTargetDefs(clause, block, pos) {
+			local[def.Name] = true
+		}
+		for _, target := range clause.Targets {
+			// An attribute or subscript target can itself read an outer name.
+			read(target)
+		}
+		for _, filter := range clause.ComprehensionFilters() {
+			read(filter)
+		}
+	}
+	read(nodeValue(expr))
 	return uses
 }
 

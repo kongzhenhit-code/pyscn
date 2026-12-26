@@ -557,6 +557,31 @@ func TestCalculateComplexity_ComprehensionsCountWherePlaced(t *testing.T) {
 	}
 }
 
+func TestCalculateComplexity_DictionaryUnpacking(t *testing.T) {
+	cases := []struct {
+		name, expression string
+		want             int
+	}{
+		{"plain", "{a: b, **c}", 1},
+		{"conditional", "{**(a if b else c)}", 2},
+		{"successive filters", "{**{n:n for n in a if n if b}}", 4},
+		{"mixed", "{(a if b else c): (b if c else a), **(a if c else b), **(b if a else c)}", 5},
+		{"nested mapping", "{**{**{k: (v if b else c) for k, v in a if k if v}}}", 5},
+		{"inside comprehension", "[{**(row if b else c)} for row in a if row]", 4},
+		{"inside lambda", "lambda: {**(a if b else c)}", 2},
+		{"call argument", "dict(**(a if b else c))", 2},
+		{"nested call", "dict(**{**(a if b else c)})", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := calculateFunctionComplexityForSource(t, "def f(a,b,c):\n    return "+tc.expression+"\n", "f")
+			if res.Complexity != tc.want {
+				t.Fatalf("Complexity = %d, want %d", res.Complexity, tc.want)
+			}
+		})
+	}
+}
+
 func TestCalculateComplexity_ConditionalExpressionsCountWherePlaced(t *testing.T) {
 	tests := []struct {
 		name   string
