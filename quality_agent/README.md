@@ -72,6 +72,21 @@ python3 quality_agent/review.py --report after.json --baseline before.json \
 
 工具按入口所属的模块或类区分同名实现，只跟踪处理函数名和注册类型都未变的定义及其同名局部函数。新增类型不会继承已删除处理函数的指标。遇到重复注册同名同类型的定义、作用域不明确或处理函数映射冲突时，比较会报错。没有角色标记时仍按原顺序匹配，请人工核对同名处理函数。
 
+## 对齐条件分支中的同名定义
+
+同一个函数可能在不同平台分支中各定义一次。调整分支顺序后，按出现顺序匹配可能把两个平台的实现混在一起。请对照源码，用 `--match-definition` 指明基线文件、完整限定名、基线和当前报告中的 `start_line`。例如，以下两项将旧文件第 5 行的实现与新文件第 42 行的实现配对，并将第 56 行的实现与第 5 行的实现配对。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --rename pricing/rates.py plans/bands.py \
+  --match-definition pricing/rates.py Delivery.quote.rate 5 42 \
+  --match-definition pricing/rates.py Delivery.quote.rate 56 5
+```
+
+没有文件改名时省略 `--rename`。文件路径始终按基线风格填写。行号可以相同，但两端都必须唯一定位到同名、同角色的定义，且至少一侧有多个这样的定义。无法识别对应角色、重复使用同一条记录或与 `--move-function` 冲突时，命令返回 2。工具不验证两段代码的业务含义是否相同。
+
+指定配对后，该组中未配对的当前定义及未单独配对的局部函数按“基线未见”处理。请为需要比较的每一对重复定义分别指定行号。未涉及的函数仍按原规则匹配。
+
 ## 文件改名后继续比较
 
 例如，把 `src/old.py` 移到 `src/new.py` 后，只要函数的限定名保持不变，就可以把旧指标带到新路径。使用两份现成报告时运行以下命令。

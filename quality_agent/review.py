@@ -113,13 +113,28 @@ def function_rows(data):
     return rows
 
 
-def parse_report(raw, *, path_style="native"):
-    functions = []
+def read_report(raw, *, path_style, matched):
+    # An older reader may see roles in a newer report without indexing them.
+    marked = set() if matched else None
+    records = parse_report(raw, path_style=path_style, marked=marked)
+    if marked and marked & matched and any(len(key) == 3 for key in records):
+        raise ReportError("--match-definition 需要支持该定义角色的报告读取器")
+    return records
+
+
+def parse_report(raw, *, path_style="native", marked=None):
     sources = {}
+    functions = []
     for i, row in enumerate(function_rows(json.loads(raw))):
         try:
             if isinstance(row, dict) and "file_path" in row:
                 row["file_path"] = record_path(row["file_path"], path_style, sources)
+                if marked is not None and (
+                    row.get("is_overload", False) is not False
+                    or "dispatch_key" in row
+                    or "property_role" in row
+                ):
+                    marked.add((row["file_path"], row.get("name")))
             if row["scope_kind"] in ("module", "class"):
                 continue
             if row["scope_kind"] != "function":
@@ -144,12 +159,14 @@ class Renames:
     source_style: str = "native"
     target_style: str = "native"
     moves: tuple = ()
+    definitions: tuple = ()
 
 
 @dataclass(frozen=True)
 class Alignment:
     files: dict
     functions: list
+    definitions: tuple = ()
 
 
 def rename_map(pairs):
@@ -174,7 +191,13 @@ def rename_map(pairs):
         old = report_path(source, paths.source_style), old_name
         new = report_path(target, paths.target_style), new_name
         moves.append((old, new))
-    return Alignment(mapping, moves)
+    definitions = []
+    for source, name, old_line, new_line in paths.definitions:
+        if not all(n.isascii() and n.isdecimal() and int(n) > 0 for n in (old_line, new_line)):
+            raise ValueError("--match-definition 行号必须为正整数")
+        path = report_path(source, paths.source_style)
+        definitions.append((path, name, int(old_line), int(new_line)))
+    return Alignment(mapping, moves, tuple(definitions))
 
 
 def dispatch_keys(records):
@@ -246,9 +269,65 @@ def align_dispatch(current, baseline, mapping):
 def align_baseline(current, baseline, alignment):
     if alignment.files:
         baseline = align_files(current, baseline, alignment.files)
-    if not alignment.functions:
-        return baseline
+    aligned = baseline
+    if alignment.functions:
+        aligned = align_functions(current, baseline, alignment.functions)
+    if alignment.definitions:
+        aligned = align_definitions(current, baseline, aligned, alignment.definitions)
+    return aligned
 
+
+def definition_lines(records):
+    """Index original locations, keeping ambiguous lines unusable."""
+    lines = {}
+    for key, fn in records.items():
+        line = fn.path, fn.name, fn.line
+        lines[line] = None if line in lines else key
+    return lines
+
+
+def align_definitions(current, baseline, aligned, definitions):
+    """Match selected occurrences without reusing the remaining ordinals."""
+    before, after = definition_lines(baseline), definition_lines(current)
+    repeated = {k[:-1] for records in (baseline, current) for k in records if k[-1] > 1}
+    pairs, used = {}, set()
+    for path, name, old_line, new_line in definitions:
+        source = before.get((path, name, old_line))
+        # The baseline key already reflects --rename, the stored location does not.
+        target = source and after.get((source[0], name, new_line))
+        if not source or not target:
+            raise ValueError(
+                f"--match-definition 行号未唯一定位定义，{path} {name} {old_line} → {new_line}"
+            )
+        # All components except the occurrence (including any role) must agree.
+        if source[:-1] != target[:-1] or source[:-1] not in repeated:
+            raise ValueError(f"--match-definition 需要同一角色的重名定义，{path} {name}")
+        if source in used or target in pairs:
+            raise ValueError(f"--match-definition 不能重复使用定义，{path} {name}")
+        used.add(source)
+        pairs[target] = baseline[source]
+
+    groups = {key[:-1] for key in used}
+    parents = {key[:2] for key in used}
+    for key in baseline.keys() | aligned.keys():
+        if key[:-1] in groups and aligned.get(key) is not baseline.get(key):
+            raise ValueError(f"--match-definition 与 --move-function 冲突，{key[0]} {key[1]}")
+
+    # Child ordinals are independent of their parents. Never infer a local
+    # function's identity from the position of a matched parent.
+    for key, fn in aligned.items():
+        if key[:-1] in groups:
+            continue
+        path, name = key[:2]
+        parent = name.rpartition(".")[0]
+        while parent and (path, parent) not in parents:
+            parent = parent.rpartition(".")[0]
+        if not parent or baseline.get(key) is not fn:
+            pairs[key] = fn
+    return pairs
+
+
+def align_functions(current, baseline, functions):
     # Resolve the old endpoint in the original report, but check collisions
     # in the namespace after file renames. Match a definition only once.
     original, previous, present = {}, {}, {}
@@ -258,7 +337,7 @@ def align_baseline(current, baseline, alignment):
     for key in current:
         present.setdefault(key[:2], set()).add(key)
     mapping, targets = {}, set()
-    for old, new in alignment.functions:
+    for old, new in functions:
         if len(original.get(old, ())) != 1 or len(present.get(new, ())) != 1:
             raise ValueError(f"--move-function 两端必须各有且仅有一个定义，{old} → {new}")
         (source,) = original[old]
@@ -395,6 +474,13 @@ def main(argv=None):
         "--baseline-path-style", choices=PATH_STYLES, help="基线报告中的路径风格，默认 native"
     )
     parser.add_argument(
+        "--match-definition",
+        action="append",
+        nargs=4,
+        metavar=("BASE_FILE", "QUALNAME", "OLD_LINE", "NEW_LINE"),
+        help="用基线文件、函数限定名和两份报告中的起始行号配对同名定义，可重复使用",
+    )
+    parser.add_argument(
         "--move-function",
         action="append",
         nargs=4,
@@ -420,6 +506,8 @@ def main(argv=None):
         parser.error("--baseline-path-style 需要同时指定 --baseline")
     if args.move_function and not args.baseline:
         parser.error("--move-function 需要同时指定 --baseline")
+    if args.match_definition and not args.baseline:
+        parser.error("--match-definition 需要同时指定 --baseline")
     before = args.baseline_path_style or "native"
     after = args.report_path_style or "native"
     # Once either side requests a portable comparison, use the same output
@@ -428,13 +516,27 @@ def main(argv=None):
         native = "windows" if os.name == "nt" else "posix"
         before = native if before == "native" else before
         after = native if after == "native" else after
-    if args.rename or args.move_function:
-        args.rename = Renames(args.rename or [], before, after, tuple(args.move_function or ()))
+    if args.rename or args.move_function or args.match_definition:
+        args.rename = Renames(
+            args.rename or [],
+            before,
+            after,
+            tuple(args.move_function or ()),
+            tuple(args.match_definition or ()),
+        )
+    old_names, new_names = set(), set()
+    if args.match_definition:
+        try:
+            plan = rename_map(args.rename)
+        except ValueError as exc:
+            parser.error(str(exc))
+        old_names = {(path, name) for path, name, _, _ in plan.definitions}
+        new_names = {(plan.files.get(path, path), name) for path, name in old_names}
     return run_review(
         parser,
         args,
-        functools.partial(parse_report, path_style=before),
-        functools.partial(parse_report, path_style=after),
+        functools.partial(read_report, path_style=before, matched=old_names),
+        functools.partial(read_report, path_style=after, matched=new_names),
     )
 
 
