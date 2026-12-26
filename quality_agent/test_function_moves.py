@@ -69,6 +69,31 @@ class FunctionMoveTests(unittest.TestCase):
             self.assertIn("preview", out)
             self.assertNotIn("legacy", out)
 
+    def test_reused_parent_cannot_silently_pair_unrelated_local_functions(self):
+        before = [
+            function("current"),
+            function("preview"),
+            function("current.price", 24),
+            function("preview.price", 20),
+            function("current_extra.price", 22),
+        ]
+        after = [
+            function("legacy"),
+            function("current"),
+            function("legacy.price", 1, risk="low"),
+            function("current.price", 21),
+            function("current_extra.price", 22),
+        ]
+        parents = move("current", "legacy") + move("preview", "current")
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as failure:
+            self.compare(before, after, *parents)
+        self.assertEqual(failure.exception.code, 2)
+        self.assertIn("current.price", error.getvalue().split("error:")[-1])
+        children = move("current.price", "legacy.price") + move("preview.price", "current.price")
+        out = self.compare(before, after, *parents, *children)
+        self.assertIn("20 → 21", out)
+        self.assertNotIn("current_extra.price", out)
+
     def test_cycle(self):
         before = [function("a", 10), function("b", 11), function("c", 12)]
         after = [function("b", 10), function("c", 11), function("a", 12)]

@@ -212,6 +212,20 @@ def align_baseline(current, baseline, alignment):
             or present.get(source[:2], set()) - targets
         ):
             raise ValueError(f"--move-function 与未映射函数冲突，{source[:2]} → {target[:2]}")
+    # A reused parent name does not imply that its same-named local helper
+    # stayed put. Do not silently compare helpers from different parents.
+    moved = {key[:2] for key in mapping.keys() | targets}
+    for key in baseline.keys() & current.keys():
+        if key in mapping or key in targets:
+            continue
+        path, name = key[:2]
+        parent = name.rpartition(".")[0]
+        while parent:
+            if (path, parent) in moved:
+                raise ValueError(
+                    f"--move-function 外层名称已复用，请明确映射局部函数 {path} {name}"
+                )
+            parent = parent.rpartition(".")[0]
     return {mapping.get(key, key): fn for key, fn in baseline.items()}
 
 
