@@ -103,6 +103,19 @@ python3 quality_agent/review.py --report after.json --baseline before.json --mov
 
 每个文件须为 UTF-8 编码的非空 JSON 数组，最多 1 MiB。每项只能包含 `--move-function` 和四个非空字符串。可重复传文件，也可和命令行映射混用。所有映射按同一套规则一起检查，格式错误、端点重复或缺失均返回 2，不生成部分评审。映射后复杂度上升仍会报告。更换比较版本时请重新核对函数身份，路径与名称仍然匹配并不能保证实现未被替换。
 
+### 逐项检查实际匹配的定义
+
+评审清单会略过没有变差的函数。要核对每一对显式映射实际匹配了哪两处定义，可加 `--explain-moves`，将标准错误单独保存。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --moves-file moves.json --explain-moves 2> checked.json
+```
+
+成功完成比较后，标准错误的第一行是包含 `reviewed_moves` 数组的 JSON 对象。每项的 `before` 和 `after` 分别列出两边报告的文件路径、限定名、起始行、风险等级、圈复杂度、认知复杂度和嵌套深度。路径按两侧报告的路径风格规范化。即使文件同时改名，也会保留原文件位置。
+
+数组按 `--move-function` 和 `--moves-file` 的传入顺序列出所有显式函数映射，包括低风险、指标未变以及被 `--top` 隐藏的项。不会列出隐式匹配的分派处理函数。标准输出和退出状态保持不变。若同时使用 `--suggest-renames`，第一行之后是仍待确认的提示文本，此时不要把整段标准错误当作一个 JSON 文件。映射无效时只输出诊断。
+
 ## 跟踪函数改名和拆分文件
 
 将部分函数移出文件后，可用 `--move-function` 指出旧文件、旧限定名、新文件和新限定名。以下示例中，`service.py` 保留了其他函数。

@@ -8,8 +8,9 @@ import os
 import posixpath
 import shutil
 import subprocess
+import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 PATH_STYLES = ("native", "posix", "windows")
@@ -270,6 +271,48 @@ def rename_map(pairs):
         path = report_path(source, paths.source_style)
         definitions.append((path, name, int(old_line), int(new_line)))
     return Alignment(mapping, moves, tuple(definitions))
+
+
+def prepare_alignment(parser, args, before, after):
+    if args.explain_moves and not args.move_function:
+        parser.error("--explain-moves 需要显式指定 --moves-file 或 --move-function")
+    if args.rename or args.move_function or args.match_definition:
+        args.rename = Renames(
+            args.rename or [],
+            before,
+            after,
+            tuple(args.move_function or ()),
+            tuple(args.match_definition or ()),
+        )
+    try:
+        return rename_map(args.rename or ())
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def mapped_locations(records, endpoints):
+    # Keep only requested endpoints, even when comparing very large reports.
+    wanted = set(endpoints)
+    return {(fn.path, fn.name): fn for fn in records.values() if (fn.path, fn.name) in wanted}
+
+
+def emit_evidence(args, baseline, current, plan):
+    """Use the same validated records, including moves outside the ranked findings."""
+    if args.explain_moves:
+        # align_functions has checked that every requested endpoint is unique.
+        old = mapped_locations(baseline, (source for source, _ in plan.functions))
+        new = mapped_locations(current, (target for _, target in plan.functions))
+        moves = [
+            {"before": asdict(old[source]), "after": asdict(new[target])}
+            for source, target in plan.functions
+        ]
+        print(json.dumps({"reviewed_moves": moves}, ensure_ascii=False), file=sys.stderr)
+    if args.suggest_renames:
+        if __package__:
+            from .rename_hints import suggest_renames
+        else:
+            from rename_hints import suggest_renames
+        suggest_renames(args.baseline_dir, args.directory, baseline, current, plan)
 
 
 def dispatch_keys(records):
@@ -571,6 +614,11 @@ def main(argv=None):
         help="按两份报告中的文件路径和函数限定名跟踪移动或改名，可重复使用",
     )
     parser.add_argument(
+        "--explain-moves",
+        action="store_true",
+        help="在标准错误输出每条显式函数映射的两端位置与复杂度（JSON）",
+    )
+    parser.add_argument(
         "--moves-file",
         action="extend",
         dest="move_function",
@@ -616,29 +664,15 @@ def main(argv=None):
         native = "windows" if os.name == "nt" else "posix"
         before = native if before == "native" else before
         after = native if after == "native" else after
-    if args.rename or args.move_function or args.match_definition:
-        args.rename = Renames(
-            args.rename or [],
-            before,
-            after,
-            tuple(args.move_function or ()),
-            tuple(args.match_definition or ()),
-        )
-    old_names, new_names = set(), set()
-    if args.match_definition:
-        try:
-            plan = rename_map(args.rename)
-        except ValueError as exc:
-            parser.error(str(exc))
-        old_names = {(path, name) for path, name, _, _ in plan.definitions}
-        new_names = {(plan.files.get(path, path), name) for path, name in old_names}
+    plan = prepare_alignment(parser, args, before, after)
+    old_names = {(path, name) for path, name, _, _ in plan.definitions}
+    new_names = {(plan.files.get(path, path), name) for path, name in old_names}
     # Reuse exactly the records that passed the review, without another scan.
     reports = []
 
     def load(raw, *, path_style, matched, side):
         records = read_report(raw, path_style=path_style, matched=matched, side=side)
-        if args.suggest_renames:
-            reports.append(records)
+        reports.append(records)
         return records
 
     result = run_review(
@@ -657,15 +691,8 @@ def main(argv=None):
             side="当前" if args.baseline_dir else None,
         ),
     )
-    if args.suggest_renames:
-        if __package__:
-            from .rename_hints import suggest_renames
-        else:
-            from rename_hints import suggest_renames
-        baseline, current = reports
-        suggest_renames(
-            args.baseline_dir, args.directory, baseline, current, rename_map(args.rename or ())
-        )
+    if args.explain_moves or args.suggest_renames:
+        emit_evidence(args, *reports, plan)
     return result
 
 
