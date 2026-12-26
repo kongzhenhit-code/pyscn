@@ -1,0 +1,6 @@
+name: metrics
+transport: stdio
+allowed_tools: [check_complexity, detect_clones, check_coupling, find_dead_code]
+load_prompts: false
+expose_instructions: false
+timeout: 90

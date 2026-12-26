@@ -1,0 +1,154 @@
+"""Regression tests using the pyscn v1.34.0 complexity JSON layout."""
+
+import io
+import json
+import subprocess
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from . import review
+else:
+    import review
+
+
+def function(name, cc=12, cognitive=10, depth=2, risk="high", line=5, path="src/app.py"):
+    return {
+        "name": name,
+        "file_path": path,
+        "scope_kind": "function",
+        "start_line": line,
+        "risk_level": risk,
+        "metrics": {
+            "complexity": cc,
+            "cognitive_complexity": cognitive,
+            "nesting_depth": depth,
+            "sloc": 25,
+        },
+    }
+
+
+def report(*rows, **extra):
+    return json.dumps({"schema_version": 2, "complexity": {"functions": rows}, **extra})
+
+
+def parse(*rows):
+    return review.parse_report(report(*rows))
+
+
+class ReviewTests(unittest.TestCase):
+    def test_priorities_top_limit_and_function_scopes(self):
+        rows = parse(
+            function("first", 10, 18, 5),
+            function("second", 9, 16),
+            function("middle", 10, risk="medium"),
+            function("tiny", 1, risk="low"),
+            {"scope_kind": "module"},
+            {"scope_kind": "class"},
+        )
+        output = review.review(rows, top=2)
+        self.assertIn("报告含 4 个函数。中高风险函数共 3 个，列出 2 个。", output)
+        self.assertLess(output.index("first"), output.index("second"))
+        self.assertIn("减少嵌套", output)
+        self.assertIn("短路顺序", output)
+        self.assertNotIn("middle", output)
+        self.assertNotIn("tiny", output)
+
+    def test_diff_filters_unchanged_improved_removed_and_low(self):
+        old = parse(function("same", line=1), function("better", 18), function("removed"))
+        new = parse(
+            function("same", line=80, path="./src/app.py"),
+            function("better", 15),
+            function("tiny", 1, risk="low"),
+        )
+        self.assertIn("共 0 个", review.review(new, old))
+
+    def test_each_metric_can_trigger_a_regression(self):
+        old = parse(function("branches"), function("logic"), function("nesting"))
+        new = parse(
+            function("branches", 13),
+            function("logic", 11, 16),
+            function("nesting", depth=4),
+            function("added", 8, risk="medium"),
+        )
+        output = review.review(new, old)
+        self.assertIn("圈复杂度 12 → 13", output)
+        self.assertIn("认知复杂度 10 → 16", output)
+        self.assertIn("嵌套深度 2 → 4", output)
+        self.assertIn("中风险 · 基线未见", output)
+        self.assertIn("参数化测试", output)
+
+    def test_repeated_names_are_matched_in_source_order(self):
+        old = parse(function("same", 14, line=21), function("same", 12, line=10))
+        new = parse(function("same", 16, line=11), function("same", 14, line=22))
+        output = review.review(new, old)
+        self.assertIn("src/app.py:11", output)
+        self.assertIn("12 → 16", output)
+        self.assertNotIn("src/app.py:22", output)
+
+    def test_valid_empty_report_is_not_a_parse_error(self):
+        self.assertIn("报告含 0 个函数", review.review(parse()))
+        self.assertIn("高风险 · 基线未见", review.review(parse(function("new")), parse()))
+
+    def test_malformed_and_partial_reports_are_rejected(self):
+        for raw in (
+            "{",
+            "[]",
+            "{}",
+            report(schema_version=3),
+            report({}),
+            report(None),
+            report(function("bad", cc=True)),
+            report(function("bad", depth=-1)),
+            report(function("bad", path="line\nbreak")),
+            report(complexity={}),
+            report(complexity={"functions": [], "summary": {"skipped_files": 1}}),
+            report(failures=[{"analysis": "complexity"}]),
+            report(diagnostics=[{"code": "parse_error"}]),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                review.parse_report(raw)
+
+    @patch.object(subprocess, "run")
+    def test_directory_scan(self, run):
+        run.return_value.stdout = report(function("found")).encode()
+        with redirect_stdout(io.StringIO()) as output:
+            review.main(["."])
+        self.assertIn("found", output.getvalue())
+        self.assertEqual(
+            run.call_args.args[0],
+            ["pyscn", "analyze", "--select", "complexity", "--json", "--output", "-", "."],
+        )
+        self.assertEqual(run.call_args.kwargs["cwd"], Path("."))
+
+    @patch.object(subprocess, "run")
+    def test_saved_reports_need_no_binary(self, run):
+        files = {"current.json": report(function("check", 15)), "old.json": report(function("check"))}
+        with (
+            patch.object(Path, "read_bytes", lambda p: files[p.name].encode()),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            review.main(["--report", "current.json", "--baseline", "old.json", "--top", "1"])
+        self.assertIn("12 → 15", output.getvalue())
+        run.assert_not_called()
+
+    @patch.object(subprocess, "run")
+    def test_errors_are_actionable_and_exit_with_two(self, run):
+        for args, error, text in (
+            ([".", "--top", "0"], None, "正整数"),
+            (["."], FileNotFoundError(), "未找到 pyscn"),
+            (["."], subprocess.TimeoutExpired("pyscn", 120), "120 秒"),
+            (["."], subprocess.CalledProcessError(1, "pyscn", stderr=b"failed"), "failed"),
+        ):
+            run.side_effect = error
+            with self.subTest(args=args, error=error), redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as failure:
+                    review.main(args)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn(text, stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

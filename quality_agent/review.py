@@ -1,0 +1,188 @@
+"""Read-only, local Python quality review for pyscn analyze (schema 2)."""
+
+import argparse
+import json
+import os
+import subprocess
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Function:
+    path: str
+    name: str
+    line: int
+    risk: str
+    cc: int
+    cognitive: int
+    depth: int
+
+    @property
+    def metrics(self):
+        return self.cc, self.cognitive, self.depth
+
+    def priority(self):
+        return (
+            self.risk != "high",
+            -self.cc,
+            -self.cognitive,
+            -self.depth,
+            self.path,
+            self.line,
+            self.name,
+        )
+
+    def advice(self):
+        if self.depth >= 4:
+            return "先给最深的分支补测试，再用提前返回减少嵌套。"
+        if self.cognitive > self.cc:
+            return "把复合判断提取为有业务含义的谓词，保留原有的短路顺序。"
+        return "用参数化测试覆盖各分支，再把独立的处理步骤拆成小函数。"
+
+
+def parse_function(row):
+    metrics = row["metrics"]
+    path, name = row["file_path"], row["name"]
+    if not all(isinstance(s, str) and s.strip() and s.isprintable() for s in (path, name)):
+        raise ValueError("函数名或文件路径无效")
+    values = (metrics["complexity"], metrics["cognitive_complexity"], metrics["nesting_depth"])
+    line, risk = row["start_line"], row["risk_level"]
+    if type(line) is not int or line < 1 or risk not in ("low", "medium", "high"):
+        raise ValueError("函数行号或风险等级无效")
+    if any(type(v) is not int or v < 0 for v in values):
+        raise ValueError("复杂度指标必须是非负整数")
+    return Function(os.path.normpath(path), name, line, risk, *values)
+
+
+class ReportError(ValueError):
+    """The input is not a complete pyscn complexity report."""
+
+
+def function_rows(data):
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        raise ReportError("需要 pyscn analyze 的 schema_version 2 报告")
+    section = data.get("complexity")
+    if not isinstance(section, dict):
+        raise ReportError("报告缺少 complexity，请用 --select complexity 重新生成")
+    summary = section.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ReportError("complexity.summary 必须是对象")
+    if any(
+        (
+            data.get("failures"),
+            data.get("diagnostics"),
+            section.get("errors"),
+            section.get("failures"),
+            summary.get("skipped_files"),
+        )
+    ):
+        raise ReportError("分析未完成，请检查 pyscn 报告中的错误和跳过的文件")
+    rows = section.get("functions")
+    if not isinstance(rows, list):
+        raise ReportError("报告缺少有效的 complexity.functions 数组")
+    return rows
+
+
+def parse_report(raw):
+    functions = []
+    for i, row in enumerate(function_rows(json.loads(raw))):
+        try:
+            if row["scope_kind"] in ("module", "class"):
+                continue
+            if row["scope_kind"] != "function":
+                raise ReportError("未知作用域")
+            functions.append(parse_function(row))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
+
+    # Match repeated definitions by occurrence in the source, not by report
+    # order (which can change with complexity) or by absolute line number.
+    seen = Counter()
+    result = {}
+    for fn in sorted(functions, key=lambda f: f.line):
+        seen[fn.path, fn.name] += 1
+        result[fn.path, fn.name, seen[fn.path, fn.name]] = fn
+    return result
+
+
+def candidates(current, baseline):
+    ranked = []
+    for key, fn in current.items():
+        if fn.risk == "low":
+            continue
+        old = baseline.get(key) if baseline is not None else None
+        if old and not any(a > b for a, b in zip(fn.metrics, old.metrics)):
+            continue
+        ranked.append((fn, old))
+    return sorted(ranked, key=lambda pair: pair[0].priority())
+
+
+def format_entry(i, fn, old, comparing):
+    level = "高" if fn.risk == "high" else "中"
+    label = f"{level}风险"
+    values = [str(n) for n in fn.metrics]
+    if old:
+        label += " · 指标上升"
+        values = [f"{b} → {a}" if a != b else str(a) for a, b in zip(fn.metrics, old.metrics)]
+    elif comparing:
+        label += " · 基线未见"
+    location = f"{fn.path}:{fn.line}  {fn.name}".replace("`", "ˋ")
+    return (
+        f"{i}. **{label}**  `{location}`\n"
+        f"   圈复杂度 {values[0]}，认知复杂度 {values[1]}，嵌套深度 {values[2]}。\n"
+        f"   {fn.advice()}"
+    )
+
+
+def review(current, baseline=None, top=5):
+    ranked = candidates(current, baseline)
+    scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
+    lines = [
+        "# Python 代码质量评审",
+        "",
+        f"报告含 {len(current)} 个函数。{scope}共 {len(ranked)} 个，列出 {min(top, len(ranked))} 个。",
+    ]
+    for i, (fn, old) in enumerate(ranked[:top], 1):
+        lines.extend(["", format_entry(i, fn, old, baseline is not None)])
+    return "\n".join(lines)
+
+
+def scan(directory):
+    if not directory.is_dir():
+        raise ValueError(f"目录不存在或不可用，{directory}")
+    command = ["pyscn", "analyze", "--select", "complexity", "--json", "--output", "-", "."]
+    try:
+        return subprocess.run(
+            command, cwd=directory, capture_output=True, check=True, timeout=120
+        ).stdout
+    except FileNotFoundError as exc:
+        raise ValueError("未找到 pyscn，请将它加入 PATH 或用 --report 读取报告") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("pyscn 扫描超过 120 秒，可改用 --report 读取报告") from exc
+    except subprocess.CalledProcessError as exc:
+        details = exc.stderr.decode(errors="replace").strip()[:500]
+        raise ValueError(f"pyscn 运行失败（退出码 {exc.returncode}）{details}") from exc
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="按重构优先级评审 Python 函数复杂度")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("directory", nargs="?", type=Path, help="使用已安装的 pyscn 扫描该目录")
+    source.add_argument("--report", type=Path, help="读取已有的 pyscn analyze JSON 报告")
+    parser.add_argument("--baseline", type=Path, help="基线报告，使用相同的目录结构和扫描选项")
+    parser.add_argument("--top", type=int, default=5, help="最多展示几条建议，默认 5")
+    args = parser.parse_args(argv)
+    if args.top < 1:
+        parser.error("--top 必须为正整数")
+    try:
+        baseline = parse_report(args.baseline.read_bytes()) if args.baseline else None
+        raw = args.report.read_bytes() if args.report else scan(args.directory)
+        print(review(parse_report(raw), baseline, args.top))
+    except (OSError, ValueError, RecursionError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

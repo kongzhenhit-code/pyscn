@@ -24,6 +24,8 @@ Building with Cursor, Claude, or ChatGPT? pyscn keeps AI-generated code maintain
 
 </div>
 
+**[Chinese Python quality agent](quality_agent/)** · Compare two pyscn reports, prioritize functions with increasing complexity, or use the iCode plugin for an interactive code review.
+
 ## Quick Start
 
 ```bash

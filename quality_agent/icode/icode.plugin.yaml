@@ -1,0 +1,13 @@
+plugin_api: 1
+id: kongzhenhit-code/python-quality
+version: 0.1.0
+inputs:
+  pyscn: {type: interpreter}
+components:
+  agent/reviewer: {path: QualityZh.yaml}
+  mcp/metrics: {path: metrics.yaml}
+bindings:
+  agent/reviewer:
+    mcp: [{ref: mcp/metrics}]
+  mcp/metrics:
+    command: {input: pyscn}
