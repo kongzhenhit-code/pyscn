@@ -107,6 +107,41 @@ def parse_report(raw):
     return result
 
 
+def rename_map(pairs):
+    mapping = {}
+    targets = set()
+    for source, target in pairs:
+        if not all(p.strip() and p.isprintable() for p in (source, target)):
+            raise ValueError("--rename 路径不能为空或包含控制字符")
+        old, new = os.path.normpath(source), os.path.normpath(target)
+        if old == new:
+            raise ValueError(f"--rename 新旧路径相同，{old}")
+        if old in mapping or new in targets:
+            raise ValueError("--rename 必须一一对应，旧路径和新路径各自不能重复")
+        mapping[old] = new
+        targets.add(new)
+    return mapping
+
+
+def align_baseline(current, baseline, mapping):
+    # Apply all pairs simultaneously: a swap is valid, an implicit collision
+    # with an unmapped file is not. Keep original locations for the report.
+    before = {fn.path for fn in baseline.values()}
+    after = {fn.path for fn in current.values()}
+    sources, targets = set(mapping), set(mapping.values())
+    if missing := sources - before:
+        raise ValueError(f"--rename 基线报告中没有该文件的函数记录，{min(missing)}")
+    if missing := targets - after:
+        raise ValueError(f"--rename 当前报告中没有该文件的函数记录，{min(missing)}")
+    conflicts = (targets & (before - sources)) | (sources & (after - targets))
+    if conflicts:
+        raise ValueError(f"--rename 与未映射文件冲突，{min(conflicts)}")
+    return {
+        (mapping.get(path, path), name, occurrence): fn
+        for (path, name, occurrence), fn in baseline.items()
+    }
+
+
 def candidates(current, baseline):
     ranked = []
     for key, fn in current.items():
@@ -129,14 +164,22 @@ def format_entry(i, fn, old, comparing):
     elif comparing:
         label += " · 基线未见"
     location = f"{fn.path}:{fn.line}  {fn.name}".replace("`", "ˋ")
+    origin = ""
+    if old and old.path != fn.path:
+        origin = f"   原位置 `{old.path.replace('`', 'ˋ')}:{old.line}`。\n"
     return (
         f"{i}. **{label}**  `{location}`\n"
+        f"{origin}"
         f"   圈复杂度 {values[0]}，认知复杂度 {values[1]}，嵌套深度 {values[2]}。\n"
         f"   {fn.advice()}"
     )
 
 
-def review(current, baseline=None, top=5):
+def review(current, baseline=None, top=5, renames=()):
+    if renames:
+        if baseline is None:
+            raise ValueError("--rename 需要同时指定 --baseline")
+        baseline = align_baseline(current, baseline, rename_map(renames))
     ranked = candidates(current, baseline)
     scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
     lines = [
@@ -171,15 +214,24 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("directory", nargs="?", type=Path, help="使用已安装的 pyscn 扫描该目录")
     source.add_argument("--report", type=Path, help="读取已有的 pyscn analyze JSON 报告")
-    parser.add_argument("--baseline", type=Path, help="基线报告，使用相同的目录结构和扫描选项")
+    parser.add_argument("--baseline", type=Path, help="基线报告，使用相同的扫描根目录和选项")
+    parser.add_argument(
+        "--rename",
+        action="append",
+        nargs=2,
+        metavar=("OLD", "NEW"),
+        help="指定基线报告与当前报告中的文件改名路径，可重复使用",
+    )
     parser.add_argument("--top", type=int, default=5, help="最多展示几条建议，默认 5")
     args = parser.parse_args(argv)
     if args.top < 1:
         parser.error("--top 必须为正整数")
+    if args.rename and not args.baseline:
+        parser.error("--rename 需要同时指定 --baseline")
     try:
         baseline = parse_report(args.baseline.read_bytes()) if args.baseline else None
         raw = args.report.read_bytes() if args.report else scan(args.directory)
-        print(review(parse_report(raw), baseline, args.top))
+        print(review(parse_report(raw), baseline, args.top, renames=args.rename))
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 

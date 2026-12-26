@@ -88,6 +88,63 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("12 → 16", output)
         self.assertNotIn("src/app.py:22", output)
 
+    def test_rename_preserves_qualified_names_and_definition_order(self):
+        old = parse(
+            function("Parser.read", 14, line=21),
+            function("Parser.read", 12, line=10),
+        )
+        new = parse(
+            function("Parser.read", 16, line=11, path="new dir/core.py"),
+            function("Parser.read", 14, line=22, path="new dir/core.py"),
+            function("Other.read", 12, line=30, path="new dir/core.py"),
+        )
+        output = review.review(new, old, renames=[("./src/app.py", "new dir/./core.py")])
+        self.assertIn("new dir/core.py:11", output)
+        self.assertIn("原位置 `src/app.py:10`", output)
+        self.assertIn("圈复杂度 12 → 16", output)
+        self.assertNotIn("new dir/core.py:22", output)
+        self.assertIn("Other.read", output)
+        self.assertIn("中高风险函数共 2 个", output)
+        self.assertNotIn("原位置", review.review(new, old))
+
+    def test_rename_pairs_apply_simultaneously_including_swaps(self):
+        old = parse(function("run", 17, path="a.py"), function("run", 12, path="b.py"))
+        new = parse(function("run", 12, path="a.py"), function("run", 17, path="b.py"))
+        pairs = [("a.py", "b.py"), ("b.py", "a.py")]
+        self.assertIn("共 0 个", review.review(new, old, renames=pairs))
+
+    def test_renames_reject_ambiguous_or_unmatched_paths(self):
+        old = parse(function("a", path="a.py"), function("b", path="b.py"))
+        new = parse(function("b", path="b.py"), function("c", path="c.py"), function("d", path="d.py"))
+        for pairs, message in (
+            ([("a.py", "c.py"), ("./a.py", "d.py")], "一一对应"),
+            ([("a.py", "c.py"), ("b.py", "./c.py")], "一一对应"),
+            ([("a.py", "c.py"), ("a.py", "c.py")], "一一对应"),
+            ([("a.py", "b.py")], "冲突"),
+            ([("b.py", "d.py")], "冲突"),
+            ([("unknown.py", "c.py")], "基线报告"),
+            ([("a.py", "unknown.py")], "当前报告"),
+            ([("b.py", "./b.py")], "相同"),
+            ([("", "c.py")], "不能为空"),
+        ):
+            with self.subTest(pairs=pairs), self.assertRaisesRegex(ValueError, message):
+                review.review(new, old, renames=pairs)
+
+    @patch.object(subprocess, "run")
+    def test_cli_renames_omit_unchanged_functions_without_using_git(self, run):
+        files = {
+            "old.json": report(function("run", path="a.py"), function("go", path="b.py")),
+            "new.json": report(function("run", path="c.py"), function("go", path="d.py")),
+        }
+        with (
+            patch.object(Path, "read_bytes", lambda p: files[p.name].encode()),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            args = ["--report", "new.json", "--baseline", "old.json"]
+            review.main(args + ["--rename", "a.py", "c.py", "--rename", "b.py", "d.py"])
+        self.assertIn("共 0 个", output.getvalue())
+        run.assert_not_called()
+
     def test_valid_empty_report_is_not_a_parse_error(self):
         self.assertIn("报告含 0 个函数", review.review(parse()))
         self.assertIn("高风险 · 基线未见", review.review(parse(function("new")), parse()))
@@ -138,6 +195,7 @@ class ReviewTests(unittest.TestCase):
     def test_errors_are_actionable_and_exit_with_two(self, run):
         for args, error, text in (
             ([".", "--top", "0"], None, "正整数"),
+            ([".", "--rename", "a.py", "b.py"], None, "--baseline"),
             (["."], FileNotFoundError(), "未找到 pyscn"),
             (["."], subprocess.TimeoutExpired("pyscn", 120), "120 秒"),
             (["."], subprocess.CalledProcessError(1, "pyscn", stderr=b"failed"), "failed"),
