@@ -105,6 +105,10 @@ func (r *complexityFileResults) empty() bool {
 	return len(r.scopes) == 0 && len(r.rawMetricResults) == 0
 }
 
+// Bump only when the cyclomatic counting rules change. Revision 2 counts
+// every if filter in a comprehension, including successive filters.
+const cyclomaticRevision = 2
+
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.
 func (s *ComplexityServiceImpl) buildComplexityResponse(results *complexityFileResults, req domain.ComplexityRequest) (*domain.ComplexityResponse, error) {
@@ -148,6 +152,10 @@ func (s *ComplexityServiceImpl) buildComplexityResponse(results *complexityFileR
 		Version:             version.Version,
 		Config:              s.buildConfigForResponse(req),
 		Request:             &req,
+	}
+	// Use the measured population, even when display filters hide all rows.
+	if len(results.scopes) > 0 {
+		response.CyclomaticRevision = cyclomaticRevision
 	}
 	if err := response.ValidateAnalyzedScopes(); err != nil {
 		return nil, domain.NewAnalysisError("invalid complexity analysis result", err)
