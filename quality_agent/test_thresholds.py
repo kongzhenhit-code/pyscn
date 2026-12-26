@@ -135,3 +135,42 @@ class ThresholdTests(unittest.TestCase):
         output = self.compare(before, after)
         self.assertIn("高风险", output)
         self.assertIn("3 → 4", output)
+
+    def test_changed_selection_must_not_look_like_a_deleted_function(self):
+        for directory in (True, False):
+            with self.subTest(directory=directory):
+                before = report(function("cost", 20), file_selection_fingerprint="v1:" + "a" * 64)
+                after = report(file_selection_fingerprint="v1:" + "b" * 64)
+                message = self.compare(before, after, directory=directory)
+                self.assertIn("文件筛选规则", message)
+                self.assertIn("重新扫描", message)
+                self.assertNotIn("a" * 64, message)
+                self.assertNotIn("b" * 64, message)
+
+    def test_matching_or_missing_selection_allows_legitimate_changes(self):
+        settings = {"file_selection_fingerprint": "v1:" + "f" * 64}
+        for before, after in ((settings, settings), ({}, settings), (settings, {})):
+            with self.subTest(before=before, after=after):
+                old = report(function("cost", 20), **before)
+                self.assertIn("共 0 个", self.compare(old, report(**after)))
+                self.assertIn("20 → 21", self.compare(old, report(function("cost", 21), **after)))
+
+    def test_reject_invalid_or_unknown_selection_fingerprints(self):
+        for bad in (
+            False,
+            None,
+            1,
+            {},
+            [],
+            "",
+            "v2:" + "a" * 64,
+            "v1:" + "A" * 64,
+            "a" * 64,
+            "v1:" + "a" * 63,
+            "v1:" + "0" * 64 + "\n",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(review.ReportError, "file_selection"),
+            ):
+                review.parse_report(report(file_selection_fingerprint=bad))

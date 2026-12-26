@@ -112,6 +112,16 @@ RISK_THRESHOLDS = (
 def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
     values = {}
+    if "file_selection_fingerprint" in section:
+        fingerprint = section["file_selection_fingerprint"]
+        if (
+            not isinstance(fingerprint, str)
+            or not fingerprint.startswith("v1:")
+            or len(fingerprint) != 67
+            or any(c not in "0123456789abcdef" for c in fingerprint[3:])
+        ):
+            raise ReportError("complexity.file_selection_fingerprint 格式或版本不受支持")
+        values["file_selection_fingerprint"] = fingerprint
     for field in ("config", "request"):
         settings = section.get(field, {})
         if not isinstance(settings, dict):
@@ -144,6 +154,11 @@ def check_settings(current, baseline):
     if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
         return
     before, after = baseline.settings, current.settings
+    scope = "file_selection_fingerprint"
+    if scope in before and scope in after and before[scope] != after[scope]:
+        raise ReportError(
+            "基线与当前报告的文件筛选规则不同，请用相同的包含和排除规则重新扫描两个版本"
+        )
     if "recursive" in before and "recursive" in after and before["recursive"] != after["recursive"]:
         old, new = str(before["recursive"]).lower(), str(after["recursive"]).lower()
         raise ReportError(

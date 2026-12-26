@@ -33,6 +33,10 @@ python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" 
 
 助手从 `complexity.config` 和 `complexity.request` 读取上述设置。出现非法值或同一报告的两处记录不一致时也会返回 2。旧报告缺少的设置不参与核对。
 
+新版扫描器在 `complexity.file_selection_fingerprint` 中记录生效的文件包含和排除规则摘要。两份报告都提供该字段时，若摘要不同，助手会停止比较并返回 2。即使两套规则目前选中了相同文件，也请先统一规则再重新扫描。旧报告缺少此项时仍可比较，但无法据此判断筛选规则是否一致。
+
+摘要不包含扫描入口、项目根目录或实际文件列表。请确保两侧使用相同的相对入口和项目根位置。例如，单独扫描 `main.py` 仍可能与扫描整个目录得到同一规则摘要。正常删除文件不会单独触发设置冲突。
+
 ```sh
 python3 quality_agent/review.py --report after.json --baseline before.json
 ```
