@@ -60,7 +60,17 @@ python3 quality_agent/review.py --report after.json --baseline before.json \
 
 使用报告原始路径和完整限定名，路径风格与各自报告一致。同时使用 `--rename` 时，工具会先应用整文件映射，再检查函数位置冲突。交换名称或连续改名要一次给齐映射。若任一端缺失、有多条同名定义，或与未映射函数冲突，比较会报错。未显式映射的函数沿用原有匹配规则。
 
-局部函数需单独映射。若外层函数改名后原名被复用，且两边都存在同名局部函数，工具会拒绝按原名直接配对。对于记录了分派信息的报告，分派器改名可能改变注册处理函数的身份。请单独核对这类处理函数。
+局部函数需单独映射。若外层函数改名后原名被复用，且两边都存在同名局部函数，工具会拒绝按原名直接配对。
+
+若扫描器和报告读取器都支持 [单分派](https://docs.python.org/3/library/functools.html#functools.singledispatch) 的 `dispatch_key`，请映射分派入口。例如，入口 `preview` 接替 `current`，原来的 `current` 改名为 `legacy`，可同时指定以下两项。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --move-function price.py current price.py legacy \
+  --move-function price.py preview price.py current
+```
+
+工具按入口所属的模块或类区分同名实现，只跟踪处理函数名和注册类型都未变的定义及其同名局部函数。新增类型不会继承已删除处理函数的指标。遇到重复注册同名同类型的定义、作用域不明确或处理函数映射冲突时，比较会报错。没有角色标记时仍按原顺序匹配，请人工核对同名处理函数。
 
 ## 文件改名后继续比较
 

@@ -177,6 +177,72 @@ def rename_map(pairs):
     return Alignment(mapping, moves)
 
 
+def dispatch_keys(records):
+    # Without roles the key is (path, name, occurrence). A role-aware
+    # reader inserts (is_overload, dispatch_key, property_role) before it.
+    for key in records:
+        if len(key) == 4:
+            _, _, (_, dispatch, _), _ = key
+            if dispatch is not None:
+                yield key
+
+
+def dispatch_moves(records, owners):
+    """Relabel registrations and their local helpers, never unmarked definitions."""
+    handlers = list(dispatch_keys(records))
+    if not handlers:
+        return {}
+    names = {key[:2] for key in records}
+    roots = {
+        (path, name, dispatch) for path, name, (_, dispatch, _), _ in handlers if "." not in name
+    }
+    moves = {}
+    for key in handlers:
+        path, name, (overload, dispatch, accessor), occurrence = key
+        owner, argument = dispatch.split(":", 1)
+        root, dot, tail = name.partition(".")
+        module = path, owner
+        method = path, f"{root}.{owner}"
+        if module not in owners and (not dot or method not in owners):
+            continue
+        # A module-level handler and its helpers carry the same dispatch key.
+        # A method instead has a class prefix, absent from the dispatch key.
+        at_module = (path, root, dispatch) in roots
+        if dot and at_module and method in names:
+            raise ValueError(f"--move-function 分派器作用域不明确，{path} {name}")
+        source = module if at_module else method
+        if source not in owners:
+            continue
+        target_path, target_name = owners[source]
+        scope, _, new_owner = target_name.rpartition(".")
+        if source[1].count(".") != target_name.count(".") or occurrence != 1:
+            raise ValueError(f"--move-function 分派作用域不兼容或注册重复，{path} {name}")
+        target_role = overload, f"{new_owner}:{argument}", accessor
+        target_handler = name if at_module else f"{scope}.{tail}"
+        moves[key] = target_path, target_handler, target_role, occurrence
+    return moves
+
+
+def align_dispatch(current, baseline, mapping):
+    owners = {old[:2]: new[:2] for old, new in mapping.items()}
+    before = dispatch_moves(baseline, owners)
+    after = dispatch_moves(current, {new: old for old, new in owners.items()})
+    if before.keys() & mapping.keys() or after.keys() & set(mapping.values()):
+        raise ValueError("--move-function 分派器与注册处理函数的映射冲突")
+    if (after.keys() & baseline.keys()) - before.keys():
+        raise ValueError("--move-function 分派处理函数与未映射定义冲突")
+    for source, target in before.items():
+        if target in current and after.get(target) != source:
+            raise ValueError("--move-function 分派处理函数的作用域冲突")
+    # Relabel removed registrations as well: a new dispatcher may reuse the
+    # old name without inheriting any of the old handler's baseline metrics.
+    mapping.update(before)
+    aligned = {mapping.get(key, key): fn for key, fn in baseline.items()}
+    if len(aligned) != len(baseline):
+        raise ValueError("--move-function 多个定义映射到同一分派处理函数")
+    return aligned
+
+
 def align_baseline(current, baseline, alignment):
     if alignment.files:
         baseline = align_files(current, baseline, alignment.files)
@@ -226,7 +292,7 @@ def align_baseline(current, baseline, alignment):
                     f"--move-function 外层名称已复用，请明确映射局部函数 {path} {name}"
                 )
             parent = parent.rpartition(".")[0]
-    return {mapping.get(key, key): fn for key, fn in baseline.items()}
+    return align_dispatch(current, baseline, mapping)
 
 
 def align_files(current, baseline, mapping):
