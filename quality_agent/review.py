@@ -87,7 +87,8 @@ def function_rows(data):
 
 def parse_report(raw):
     functions = []
-    for i, row in enumerate(function_rows(json.loads(raw))):
+    data = json.loads(raw)
+    for i, row in enumerate(function_rows(data)):
         try:
             if row["scope_kind"] in ("module", "class"):
                 continue
@@ -97,6 +98,61 @@ def parse_report(raw):
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
+    return FunctionReport(index_functions(functions), risk_thresholds(data["complexity"]))
+
+
+RISK_THRESHOLDS = (
+    "low_threshold",
+    "medium_threshold",
+    "cognitive_complexity_threshold",
+    "nesting_depth_threshold",
+)
+
+
+def risk_thresholds(section):
+    """Read the effective settings reported by pyscn, without filling in defaults."""
+    thresholds = {}
+    for field in ("config", "request"):
+        settings = section.get(field, {})
+        if not isinstance(settings, dict):
+            raise ReportError(f"complexity.{field} 必须是对象")
+        for key in RISK_THRESHOLDS:
+            if key not in settings:
+                continue
+            value = settings[key]
+            if type(value) is not int or value < 1:
+                raise ReportError(f"complexity.{field}.{key} 必须是正整数")
+            if thresholds.setdefault(key, value) != value:
+                raise ReportError(f"complexity.config 与 complexity.request 的 {key} 不一致")
+    low = thresholds.get("low_threshold")
+    medium = thresholds.get("medium_threshold")
+    if low is not None and medium is not None and low >= medium:
+        raise ReportError("medium_threshold 必须大于 low_threshold")
+    return thresholds
+
+
+class FunctionReport(dict):
+    def __init__(self, functions, thresholds):
+        super().__init__(functions)
+        self.thresholds = thresholds
+
+
+def check_thresholds(current, baseline):
+    if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
+        return
+    before, after = baseline.thresholds, current.thresholds
+    changes = [
+        f"{key} {before[key]} → {after[key]}"
+        for key in RISK_THRESHOLDS
+        if key in before and key in after and before[key] != after[key]
+    ]
+    if changes:
+        raise ReportError(
+            f"基线与当前报告的风险阈值不一致，{'，'.join(changes)}。请用相同阈值重新扫描两个版本"
+        )
+
+
+def index_functions(functions):
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
     seen = Counter()
@@ -143,6 +199,7 @@ def align_baseline(current, baseline, mapping):
 
 
 def candidates(current, baseline):
+    check_thresholds(current, baseline)
     ranked = []
     for key, fn in current.items():
         if fn.risk == "low":
@@ -179,6 +236,7 @@ def review(current, baseline=None, top=5, renames=()):
     if renames:
         if baseline is None:
             raise ValueError("--rename 需要同时指定 --baseline")
+        check_thresholds(current, baseline)
         baseline = align_baseline(current, baseline, rename_map(renames))
     ranked = candidates(current, baseline)
     scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
