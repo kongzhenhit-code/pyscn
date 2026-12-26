@@ -1326,81 +1326,55 @@ func (b *CFGBuilder) processMatchStatement(stmt *parser.Node) {
 
 // processComprehension handles list/dict/set comprehensions and generator expressions
 func (b *CFGBuilder) processComprehension(node *parser.Node) {
-	// Comprehensions are modeled as implicit loops that build a result
-	// Structure: init -> loop_header -> [filter] -> body -> append -> loop_header
-	//                 \-> exit
-
-	// Create initialization block (creates result container)
 	initBlock := b.createBlock(LabelCompInit)
 	b.cfg.ConnectBlocks(b.currentBlock, initBlock, EdgeNormal)
-
-	// Add the comprehension node to init block for result container creation
 	initBlock.AddStatement(node)
-
-	// Create exit block (returns completed result)
 	exitBlock := b.createBlock(LabelCompExit)
 
-	// Keep track of the current processing block
-	currentProcessBlock := initBlock
+	// Each for is nested inside the preceding clause's successful path.
+	// Exhaustion resumes the enclosing iterator, or exits the outermost loop.
+	tail, edge := initBlock, EdgeNormal
+	resume := exitBlock
+	for _, clause := range node.Children {
+		if clause.Type != parser.NodeComprehension {
+			continue
+		}
+		header := b.createBlock(LabelCompHeader)
+		b.cfg.ConnectBlocks(tail, header, edge)
+		if clause.Iter != nil {
+			header.AddStatement(clause.Iter)
+		}
+		tail, edge = b.createBlock(LabelCompBody), EdgeNormal
+		b.cfg.ConnectBlocks(header, tail, EdgeCondTrue)
+		b.cfg.ConnectBlocks(header, resume, EdgeCondFalse)
+		resume = header
 
-	// Process each for_in_clause (comprehension child)
-	// Comprehensions can have multiple for clauses that nest
-	for _, child := range node.Children {
-		if child.Type == parser.NodeComprehension {
-			// Create loop header block for this iterator
-			headerBlock := b.createBlock(LabelCompHeader)
-			b.cfg.ConnectBlocks(currentProcessBlock, headerBlock, EdgeNormal)
-
-			// Add iterator evaluation to header
-			if child.Iter != nil {
-				headerBlock.AddStatement(child.Iter)
-			}
-
-			// Create body block for element processing
-			bodyBlock := b.createBlock(LabelCompBody)
-
-			// Connect header to body (has more elements)
-			b.cfg.ConnectBlocks(headerBlock, bodyBlock, EdgeCondTrue)
-
-			// Each filter short-circuits back to its own iterator. Only the
-			// final true edge reaches the element expression.
-			tail := bodyBlock
-			edge := EdgeNormal
-			for _, test := range child.ComprehensionFilters() {
-				filter := b.createBlock(LabelCompFilter)
-				filter.AddStatement(test)
-				b.cfg.ConnectBlocks(tail, filter, edge)
-				b.cfg.ConnectBlocks(filter, headerBlock, EdgeCondFalse)
-				tail, edge = filter, EdgeCondTrue
-			}
-
-			appendBlock := b.createBlock(LabelCompAppend)
-			b.cfg.ConnectBlocks(tail, appendBlock, edge)
-			if value, ok := node.Value.(*parser.Node); ok {
-				if tail == bodyBlock {
-					bodyBlock.AddStatement(value)
-				} else {
-					appendBlock.AddStatement(value)
-				}
-			}
-			b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
-
-			// When iterator is exhausted, exit this comprehension level
-			// For nested comprehensions, this continues to next level
-			currentProcessBlock = headerBlock
+		for _, test := range clause.ComprehensionFilters() {
+			filter := b.createBlock(LabelCompFilter)
+			filter.AddStatement(test)
+			b.cfg.ConnectBlocks(tail, filter, edge)
+			b.cfg.ConnectBlocks(filter, header, EdgeCondFalse)
+			tail, edge = filter, EdgeCondTrue
 		}
 	}
 
-	// Connect the last header block to exit when all iterators are exhausted
-	if currentProcessBlock != initBlock {
-		// Find the last header block and connect it to exit
-		b.cfg.ConnectBlocks(currentProcessBlock, exitBlock, EdgeCondFalse)
-	} else {
-		// No comprehension clauses found (shouldn't happen in valid code)
+	if tail == initBlock {
+		// No for clauses (incomplete syntax).
 		b.cfg.ConnectBlocks(initBlock, exitBlock, EdgeNormal)
+	} else {
+		// Emit once, only after every clause succeeds. An unfiltered
+		// innermost loop can evaluate the element directly in its body.
+		appendBlock := b.createBlock(LabelCompAppend)
+		b.cfg.ConnectBlocks(tail, appendBlock, edge)
+		if value, ok := node.Value.(*parser.Node); ok {
+			if edge == EdgeNormal {
+				tail.AddStatement(value)
+			} else {
+				appendBlock.AddStatement(value)
+			}
+		}
+		b.cfg.ConnectBlocks(appendBlock, resume, EdgeLoop)
 	}
-
-	// Continue with exit block
 	b.currentBlock = exitBlock
 }
 
