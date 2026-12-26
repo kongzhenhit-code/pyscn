@@ -112,6 +112,8 @@ RISK_THRESHOLDS = (
 def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
     values = {}
+    if "scan_inputs" in section:
+        values["scan_inputs"] = scan_inputs(section["scan_inputs"])
     if "file_selection_fingerprint" in section:
         fingerprint = section["file_selection_fingerprint"]
         if (
@@ -150,10 +152,96 @@ class FunctionReport(dict):
         self.settings = settings
 
 
-def check_settings(current, baseline):
+def _digest(value):
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def scan_inputs(record):
+    """Validate v1 entry hashes even when only one side supplies a manifest."""
+    invalid = "complexity.scan_inputs 扫描入口清单格式或版本不受支持"
+    if not isinstance(record, dict) or record.keys() - {
+        "version",
+        "anchor",
+        "directories",
+        "files",
+        "file_aliases",
+    }:
+        raise ReportError(invalid)
+    if (
+        type(record.get("version")) is not int
+        or record["version"] != 1
+        or not _digest(record.get("anchor"))
+    ):
+        raise ReportError(invalid)
+    for field in ("directories", "files"):
+        hashes = record.get(field)
+        if (
+            not isinstance(hashes, list)
+            or not all(map(_digest, hashes))
+            or hashes != sorted(set(hashes))
+        ):
+            raise ReportError(invalid)
+    files = set(record["files"])
+    directories = set(record["directories"])
+    if not (files or directories) or files & directories:
+        raise ReportError(invalid)
+    aliases = record.get("file_aliases", {})
+    if not isinstance(aliases, dict) or any(
+        not _digest(key) or not _digest(value) or value not in files or key == value
+        for key, value in aliases.items()
+    ):
+        raise ReportError(invalid)
+    return record
+
+
+def _entry_hash(path):
+    import hashlib
+
+    return hashlib.sha256(path.replace(os.sep, "/").encode("utf-8")).hexdigest()
+
+
+def _entry_names(inputs):
+    # An aliased entry's root-relative name might be a *different* file
+    # discovered inside a directory. Trust only its known caller spellings.
+    # A spelling can itself equal another entry hash. Resolve it just once.
+    aliases = inputs.get("file_aliases", {})
+    direct = set(inputs["files"]) - set(aliases.values())
+    return {key: key for key in direct} | aliases
+
+
+def check_inputs(before, after, alignment):
+    error = "基线与当前报告的扫描入口或筛选根位置不同，请核对显式文件、目录和改名映射后重新扫描"
+    if before["anchor"] != after["anchor"] or before["directories"] != after["directories"]:
+        raise ReportError(error)
+    sources, targets = set(before["files"]), set(after["files"])
+    if len(sources) != len(targets):
+        raise ReportError(error)
+
+    # Only whole-file moves can relabel an explicit input. A function record
+    # discovered inside a directory does not by itself establish an entry.
+    mapping = alignment if isinstance(alignment, dict) else alignment.files
+    old_names, new_names = _entry_names(before), _entry_names(after)
+    moves = {}
+    for source, target in mapping.items():
+        old = old_names.get(_entry_hash(source))
+        new = new_names.get(_entry_hash(target))
+        if (old is None) != (new is None):
+            raise ReportError(error)
+        if old is not None and moves.setdefault(old, new) != new:
+            raise ReportError(error)
+    if {moves.get(key, key) for key in sources} != targets:
+        raise ReportError(error)
+
+
+def check_settings(current, baseline, renames=()):
     if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
         return
     before, after = baseline.settings, current.settings
+    if "scan_inputs" in before and "scan_inputs" in after:
+        alignment = rename_map(renames) if renames else {}
+        check_inputs(before["scan_inputs"], after["scan_inputs"], alignment)
     scope = "file_selection_fingerprint"
     if scope in before and scope in after and before[scope] != after[scope]:
         raise ReportError(
@@ -259,7 +347,11 @@ def review(current, baseline=None, top=5, renames=()):
     if renames:
         if baseline is None:
             raise ValueError("--rename 需要同时指定 --baseline")
-        check_settings(current, baseline)
+        from collections.abc import Iterator
+
+        if isinstance(renames, Iterator):
+            renames = tuple(renames)
+        check_settings(current, baseline, renames)
         baseline = align_baseline(current, baseline, rename_map(renames))
     ranked = candidates(current, baseline)
     scope = "中高风险函数" if baseline is None else "基线未见或指标上升的中高风险函数"
