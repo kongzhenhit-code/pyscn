@@ -33,6 +33,19 @@ python3 quality_agent/review.py --report after.json --baseline before.json
 
 只列出当前为中高风险、且基线未见或任一指标上升的函数。按相对路径、函数限定名和同名函数在文件中的顺序匹配。改名、移动文件或调整同名定义顺序可能改变匹配结果。“基线未见”不代表一定是新代码。分析失败、存在解析诊断或报告不完整时退出码为 2。成功生成报告时为 0，即使列出了建议。
 
+## 直接比较两个工作目录
+
+如果修改前后的代码位于不同的工作目录，用一条命令重新扫描两侧，无需先保存 JSON。例如，比较两个检出目录并跟踪改名的文件。
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
+  --rename pricing/fee.py billing/fee.py
+```
+
+两侧都从各自目录的根开始扫描，路径按本机规则解释。助手先从当前环境的 PATH 定位一次 `pyscn`，两次扫描使用同一可执行文件。每个目录仍使用自己的项目配置，请确认阈值和筛选范围一致。目录不存在、扫描失败或报告无效时，错误会指出出问题的一侧，命令返回 2。
+
+`--baseline-dir` 需要当前目录，不能和 `--baseline`、`--report`、`--baseline-path-style` 或 `--report-path-style` 同用。两次扫描按顺序进行，请在扫描完成前保持两个目录的内容不变。
+
 ## 在不同系统之间比较报告
 
 如果基线由 Windows 扫描，当前报告来自 Linux 或 macOS，按生成报告时使用的路径风格分别指定参数。

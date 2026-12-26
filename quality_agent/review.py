@@ -6,12 +6,44 @@ import json
 import ntpath
 import os
 import posixpath
+import shutil
 import subprocess
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 PATH_STYLES = ("native", "posix", "windows")
+
+
+@dataclass(frozen=True)
+class DirectoryReport:
+    """A live report source, sharing one absolute scanner path across both roots."""
+
+    root: Path
+    executable: str
+    side: str
+
+    def is_dir(self):
+        return self.root.is_dir()
+
+    def read_bytes(self):
+        try:
+            return scan(self)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ReportError(f"{self.side}目录扫描失败，{exc}") from exc
+
+
+def directory_reports(before, after):
+    for side, directory in (("基线", before), ("当前", after)):
+        if not directory.is_dir():
+            raise ReportError(f"{side}目录不存在或不可用，{directory}")
+    # Relative PATH entries would otherwise resolve inside each subprocess cwd.
+    scanner = shutil.which("pyscn")
+    if not scanner:
+        raise ReportError("未找到 pyscn，请将它加入 PATH 后再扫描两个目录")
+    # Keep parent steps after symlinks to reach the installation found by which.
+    executable = str(Path(scanner).absolute())
+    return DirectoryReport(before, executable, "基线"), DirectoryReport(after, executable, "当前")
 
 
 def report_path(path, style):
@@ -113,7 +145,16 @@ def function_rows(data):
     return rows
 
 
-def read_report(raw, *, path_style, matched):
+def read_report(raw, *, path_style, matched, side=None):
+    try:
+        return read_matched_report(raw, path_style=path_style, matched=matched)
+    except (ValueError, RecursionError) as exc:
+        if side:
+            raise ReportError(f"{side}报告无效，{exc}") from exc
+        raise
+
+
+def read_matched_report(raw, *, path_style, matched):
     # An older reader may see roles in a newer report without indexing them.
     marked = set() if matched else None
     records = parse_report(raw, path_style=path_style, marked=marked)
@@ -449,6 +490,8 @@ def scan(directory):
         raise ValueError(f"目录不存在或不可用，{directory}")
     command = ["pyscn", "analyze", "--select", "complexity", "--json", "--output", "-", "."]
     try:
+        if isinstance(directory, DirectoryReport):
+            command[0], directory = directory.executable, directory.root
         return subprocess.run(
             command, cwd=directory, capture_output=True, check=True, timeout=120
         ).stdout
@@ -466,7 +509,11 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("directory", nargs="?", type=Path, help="使用已安装的 pyscn 扫描该目录")
     source.add_argument("--report", type=Path, help="读取已有的 pyscn analyze JSON 报告")
-    parser.add_argument("--baseline", type=Path, help="基线报告，使用相同的扫描根目录和选项")
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument("--baseline", type=Path, help="基线报告，使用相同的扫描根目录和选项")
+    reference.add_argument(
+        "--baseline-dir", type=Path, help="使用同一 pyscn 分别扫描基线目录和当前目录"
+    )
     parser.add_argument(
         "--report-path-style", choices=PATH_STYLES, help="当前报告中的路径风格，默认 native"
     )
@@ -498,16 +545,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.top < 1:
         parser.error("--top 必须为正整数")
+    if args.baseline_dir:
+        if args.report or args.report_path_style or args.baseline_path_style:
+            parser.error("--baseline-dir 需要当前目录，不能同时指定报告或报告路径风格")
+        try:
+            args.baseline, args.report = directory_reports(args.baseline_dir, args.directory)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     if args.rename and not args.baseline:
-        parser.error("--rename 需要同时指定 --baseline")
+        parser.error("--rename 需要同时指定 --baseline 或 --baseline-dir")
     if args.report_path_style and not args.report:
         parser.error("--report-path-style 需要同时指定 --report")
     if args.baseline_path_style and not args.baseline:
         parser.error("--baseline-path-style 需要同时指定 --baseline")
     if args.move_function and not args.baseline:
-        parser.error("--move-function 需要同时指定 --baseline")
+        parser.error("--move-function 需要同时指定 --baseline 或 --baseline-dir")
     if args.match_definition and not args.baseline:
-        parser.error("--match-definition 需要同时指定 --baseline")
+        parser.error("--match-definition 需要同时指定 --baseline 或 --baseline-dir")
     before = args.baseline_path_style or "native"
     after = args.report_path_style or "native"
     # Once either side requests a portable comparison, use the same output
@@ -535,8 +589,18 @@ def main(argv=None):
     return run_review(
         parser,
         args,
-        functools.partial(read_report, path_style=before, matched=old_names),
-        functools.partial(read_report, path_style=after, matched=new_names),
+        functools.partial(
+            read_report,
+            path_style=before,
+            matched=old_names,
+            side="基线" if args.baseline_dir else None,
+        ),
+        functools.partial(
+            read_report,
+            path_style=after,
+            matched=new_names,
+            side="当前" if args.baseline_dir else None,
+        ),
     )
 
 
