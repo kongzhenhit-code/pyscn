@@ -33,6 +33,27 @@ func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 		return "the exec statement (Python 3 requires exec(...))"
 	case "<>":
 		return "the <> operator (Python 3 requires !=)"
+	case "match_statement":
+		// A starred subject must unpack into a tuple. Parentheses alone
+		// cannot make (*items) an expression, even beside another item.
+		hasComma := firstChildOfType(tsNode, ",") != nil
+		for i := 0; i < int(tsNode.ChildCount()); i++ {
+			if tsNode.FieldNameForChild(i) != "subject" {
+				continue
+			}
+			part := tsNode.Child(i)
+			tuple := hasComma
+			for part != nil && part.Type() == "parenthesized_expression" {
+				tuple = false
+				part = part.NamedChild(0)
+				for part != nil && part.IsExtra() {
+					part = part.NextNamedSibling()
+				}
+			}
+			if !tuple && part != nil && int(part.StartByte()) < len(source) && source[part.StartByte()] == '*' {
+				return "a starred match subject without a comma"
+			}
+		}
 	case "try_statement":
 		var ordinary, grouped bool
 		for i := 0; i < int(tsNode.ChildCount()); i++ {

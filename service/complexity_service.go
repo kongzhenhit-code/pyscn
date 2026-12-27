@@ -110,11 +110,13 @@ func (r *complexityFileResults) empty() bool {
 // operands of dictionary displays. Revision 4 preserves comprehension
 // elements after comments and line continuations. Revision 5 includes
 // except* handlers and the type expression of aliased handlers.
-const cyclomaticRevision = 5
+// Revision 6 includes all items in comma-separated match subjects.
+const cyclomaticRevision = 6
 
 // Revision 2 traverses all expression children in the owning scope.
 // Revision 3 includes the previously omitted exception subtrees.
-const nestingRevision = 3
+// Revision 4 visits every item in comma-separated match subjects.
+const nestingRevision = 4
 
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.

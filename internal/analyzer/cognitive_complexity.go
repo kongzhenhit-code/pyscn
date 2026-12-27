@@ -168,6 +168,8 @@ func traverseForCognitive(node *parser.Node, nestingLevel int, result *Cognitive
 		return
 
 	case parser.NodeMatch:
+		// The subject is evaluated once, before entering any case.
+		traverseForCognitive(node.Test, nestingLevel, result)
 		// match itself: +1 base + nesting increment
 		result.Total += 1 + nestingLevel
 		// Each case is part of match body

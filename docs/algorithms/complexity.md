@@ -178,6 +178,8 @@ Use the usual `except* (A, B) as errors:` spelling for a group of types. The bun
 
 #### Match Statement Handling (Python 3.10+)
 
+Following [PEP 634](https://peps.python.org/pep-0634/#match-semantics), a comma-separated subject forms a single tuple, even in `match value,:`. The analyzer visits its items from left to right before the cases. Commas inside a call do not create another tuple. For starred literals that the bundled grammar rejects, use a parenthesized tuple such as `match (key, *[x for x in values]):`.
+
 Each `case` clause creates a separate block connected from the match evaluation block via `EdgeCondTrue`. A fallback `EdgeCondFalse` connects to the merge block for the no-match scenario.
 
 #### Nested Functions and Executable Class Suites
@@ -289,6 +291,8 @@ def process(run, log):
         log("I/O failed")
 ```
 
+Revision 6 includes all items in a match subject without parentheses. With a single case, `match key, x if ready else y:` has complexity 3 (base, conditional expression, case), the same as `match (key, x if ready else y):`. The commas themselves add no decisions. Cognitive complexity also visits the subject before the cases.
+
 When comparing code versions, rescan both with the same analyzer. Reports with different `complexity.cyclomatic_revision` values use different counting rules, so even unchanged code can appear to regress.
 
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
@@ -306,6 +310,8 @@ An `elif`, `else`, `except` or `finally` arm adds no extra level. A statement's 
 Nesting revision 2 follows expressions through assignments, returns, calls and other AST fields. For example, `return [sum(v for v in row) for row in rows]` has depth 2 because the generator is inside the list comprehension. When multiple constructs reach the maximum depth, `deepest_nesting_line` reports the earliest source line.
 
 Nesting revision 3 visits the restored exception subtrees. Each `except*` suite shares the depth of the try body, so the example above reaches depth 3 at `if error.args`.
+
+Nesting revision 4 visits all match subject items at the surrounding depth, before entering the match body.
 
 The report field `complexity.nesting_revision` tracks this change independently of `complexity.cyclomatic_revision`. Older reports may omit it. Rescan both versions with the same analyzer before comparing depth or risk levels.
 

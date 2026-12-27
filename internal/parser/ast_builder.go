@@ -550,15 +550,35 @@ func (b *ASTBuilder) buildTryStatement(tsNode *sitter.Node) *Node {
 	return node
 }
 
+// An unparenthesized match subject has one "subject" field per item.
+// Only a direct comma creates a tuple, including the singleton "match x,:".
+func (b *ASTBuilder) buildMatchSubject(stmt *sitter.Node) *Node {
+	if firstChildOfType(stmt, ",") == nil {
+		return b.buildNode(b.getChildByFieldName(stmt, "subject"))
+	}
+	tuple := NewNode(NodeTuple)
+	for i := 0; i < int(stmt.ChildCount()); i++ {
+		part := stmt.Child(i)
+		if stmt.FieldNameForChild(i) == "subject" {
+			if len(tuple.Children) == 0 {
+				tuple.Location = b.getLocation(part)
+			}
+			tuple.AddChild(b.buildTupleItem(part))
+		} else if part.Type() != "," {
+			continue
+		}
+		end := part.EndPoint()
+		tuple.Location.EndLine, tuple.Location.EndCol = int(end.Row)+1, int(end.Column)
+	}
+	return tuple
+}
+
 // buildMatchStatement builds a match statement node (Python 3.10+)
 func (b *ASTBuilder) buildMatchStatement(tsNode *sitter.Node) *Node {
 	node := NewNode(NodeMatch)
 	node.Location = b.getLocation(tsNode)
 
-	// Get subject
-	if subject := b.getChildByFieldName(tsNode, "subject"); subject != nil {
-		node.Test = b.buildNode(subject)
-	}
+	node.Test = b.buildMatchSubject(tsNode)
 
 	// Get cases
 	if body := b.getChildByFieldName(tsNode, "body"); body != nil {
@@ -1189,12 +1209,58 @@ func (b *ASTBuilder) buildTuple(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child != nil && child.Type() != "(" && child.Type() != ")" && child.Type() != "," {
-			node.AddChild(b.buildNode(child))
+		if child != nil && child.IsNamed() && !b.isTrivia(child) {
+			node.AddChild(b.buildTupleItem(child))
 		}
 	}
 
 	return node
+}
+
+func (b *ASTBuilder) buildTupleItem(item *sitter.Node) *Node {
+	// In a bare match subject tree-sitter attaches the star of *f(x)
+	// to f alone. Unpacking applies to the complete expression.
+	expr := b.buildNode(item)
+	if int(item.StartByte()) >= len(b.source) || b.source[item.StartByte()] != '*' {
+		return expr
+	}
+	if operand := unpackedOperand(expr); operand != nil {
+		star := NewNode(NodeStarred)
+		star.Location = b.getLocation(item)
+		star.AddChild(operand)
+		return star
+	}
+	return expr
+}
+
+// Remove the leading list_splat and restore the operand's own start column.
+func unpackedOperand(expr *Node) *Node {
+	if expr == nil {
+		return nil
+	}
+	if expr.Type == "list_splat" && len(expr.Children) == 2 {
+		return expr.Children[1]
+	}
+	var prefix *Node
+	switch expr.Type {
+	case NodeCall, NodeAttribute, NodeSubscript:
+		prefix, _ = expr.Value.(*Node)
+	case NodeBinOp:
+		prefix = expr.Left
+	default:
+		return nil
+	}
+	operand := unpackedOperand(prefix)
+	if operand == nil {
+		return nil
+	}
+	if expr.Type == NodeBinOp {
+		expr.Left = operand
+	} else {
+		expr.Value = operand
+	}
+	expr.Location.StartLine, expr.Location.StartCol = operand.Location.StartLine, operand.Location.StartCol
+	return expr
 }
 
 // buildDict builds a dictionary node
