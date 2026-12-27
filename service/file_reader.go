@@ -33,8 +33,18 @@ func (f *FileReaderImpl) CollectPythonFiles(paths []string, recursive bool, incl
 		}
 
 		if info.IsDir() {
-			// Process directory
-			dirFiles, err := f.collectFromDirectory(path, recursive, projectRoot, selection)
+			// Walk uses Lstat on its starting path. If Stat followed a
+			// directory link, walk its "." entry. A single trailing slash
+			// can still leave a chained link unresolved on macOS.
+			entry, err := os.Lstat(path)
+			if err != nil {
+				return nil, domain.NewFileNotFoundError(path, err)
+			}
+			walkPath := path
+			if !entry.IsDir() {
+				walkPath += string(filepath.Separator) + "." + string(filepath.Separator)
+			}
+			dirFiles, err := f.collectFromDirectory(walkPath, recursive, projectRoot, selection)
 			if err != nil {
 				return nil, err
 			}
@@ -107,8 +117,12 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 			return nil
 		}
 
-		// Skip common directories that shouldn't contain Python source files
-		if info.IsDir() && f.shouldSkipDirectory(info.Name()) {
+		// A root ending in "/." still has the alias's exclusion policy.
+		name := info.Name()
+		if path == dirPath && name == "." {
+			name = filepath.Base(filepath.Clean(path))
+		}
+		if info.IsDir() && f.shouldSkipDirectory(name) {
 			return filepath.SkipDir
 		}
 

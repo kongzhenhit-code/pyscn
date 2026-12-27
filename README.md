@@ -169,6 +169,8 @@ pyscn analyze --select complexity,deps,deadcode . # Multiple analyses
 pyscn analyze --skip-communities .           # Skip module community detection
 ```
 
+When you explicitly pass a directory symlink, `pyscn analyze current` and `pyscn analyze current/` scan the same files. This also applies to `pyscn check`. Reports and project-relative filters use the supplied alias, such as `current/fees.py`. Directory symlinks found during a walk are still skipped.
+
 ### `pyscn check`
 Fast CI-friendly quality gate
 ```bash
