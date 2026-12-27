@@ -60,6 +60,34 @@ def definition_role(row):
     return is_overload, key, accessor
 
 
+def check_role_coverage(current, baseline):
+    """Check aligned names before comparing ordinals within each role."""
+
+    def counts(records):
+        marked, plain = Counter(), Counter()
+        for path, name, role, _ in records:
+            bucket = plain if role == (False, None, None) else marked
+            bucket[path, name] += 1
+        return marked, plain
+
+    old_marks, old_plain = counts(baseline)
+    new_marks, new_plain = counts(current)
+    for group in sorted(old_marks.keys() | new_marks.keys()):
+        # Declaration insertions alone leave the implementation count intact.
+        # If marks and ordinary definitions move in opposite directions, a
+        # lost marker could instead have shifted every following occurrence.
+        if old_marks[group] + old_plain[group] <= 1 and new_marks[group] + new_plain[group] <= 1:
+            continue
+        marked_change = new_marks[group] - old_marks[group]
+        plain_change = new_plain[group] - old_plain[group]
+        if marked_change * plain_change < 0:
+            path, name = group
+            raise ReportError(
+                f"同名定义的角色标记增减与普通定义相反，无法确认对应关系，{path} {name}。"
+                "请用同一版本重新扫描并核对装饰器及名称绑定"
+            )
+
+
 def parse_function(row):
     metrics = row["metrics"]
     path, name = row["file_path"], row["name"]
@@ -165,6 +193,8 @@ def align_baseline(current, baseline, mapping):
 
 def candidates(current, baseline):
     ranked = []
+    if baseline is not None:
+        check_role_coverage(current, baseline)
     for key, fn in current.items():
         if fn.risk == "low":
             continue
