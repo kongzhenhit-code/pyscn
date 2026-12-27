@@ -127,6 +127,26 @@ def counting_revisions(section):
     return revisions
 
 
+def _validate_setting(field, key, value):
+    if key == "recursive":
+        if type(value) is not bool:
+            raise ReportError(f"complexity.{field}.recursive 必须是布尔值")
+    elif type(value) is not int or value < 1:
+        raise ReportError(f"complexity.{field}.{key} 必须是正整数")
+
+
+def _merge_settings(values, field, settings):
+    if not isinstance(settings, dict):
+        raise ReportError(f"complexity.{field} 必须是对象")
+    for key in (*RISK_THRESHOLDS, "recursive"):
+        if key not in settings:
+            continue
+        value = settings[key]
+        _validate_setting(field, key, value)
+        if values.setdefault(key, value) != value:
+            raise ReportError(f"complexity.config 与 complexity.request 的 {key} 不一致")
+
+
 def comparison_settings(section):
     """Read the effective settings reported by pyscn, without filling in defaults."""
     values = counting_revisions(section)
@@ -137,26 +157,12 @@ def comparison_settings(section):
         if (
             not isinstance(fingerprint, str)
             or not fingerprint.startswith(("v1:", "v2:"))
-            or len(fingerprint) != 67
-            or any(c not in "0123456789abcdef" for c in fingerprint[3:])
+            or not _digest(fingerprint[3:])
         ):
             raise ReportError("complexity.file_selection_fingerprint 格式或版本不受支持")
         values["file_selection_fingerprint"] = fingerprint
     for field in ("config", "request"):
-        settings = section.get(field, {})
-        if not isinstance(settings, dict):
-            raise ReportError(f"complexity.{field} 必须是对象")
-        for key in (*RISK_THRESHOLDS, "recursive"):
-            if key not in settings:
-                continue
-            value = settings[key]
-            if key == "recursive":
-                if type(value) is not bool:
-                    raise ReportError(f"complexity.{field}.recursive 必须是布尔值")
-            elif type(value) is not int or value < 1:
-                raise ReportError(f"complexity.{field}.{key} 必须是正整数")
-            if values.setdefault(key, value) != value:
-                raise ReportError(f"complexity.config 与 complexity.request 的 {key} 不一致")
+        _merge_settings(values, field, section.get(field, {}))
     low = values.get("low_threshold")
     medium = values.get("medium_threshold")
     if low is not None and medium is not None and low >= medium:
