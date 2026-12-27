@@ -43,6 +43,51 @@ class QualityGateTests(unittest.TestCase):
         self.assertIsNone(data["gate"])
         self.assertEqual(data["findings"][0]["change"], "current")
 
+    def test_require_counts_names_the_missing_side_instead_of_passing_ci(self):
+        legacy = report()
+        complete = report(summary={"total_functions": 0})
+        gate = ("--json", "--fail-on", "high")
+        status, out, _ = self.run_review(legacy, *gate, before=complete)
+        self.assertEqual(status, 0)
+        self.assertTrue(json.loads(out)["gate"]["passed"])
+        for current, baseline, missing in (
+            (legacy, None, "当前"),
+            (legacy, complete, "当前"),
+            (complete, legacy, "基线"),
+        ):
+            with self.subTest(side=missing, baseline=baseline):
+                status, out, err = self.run_review(
+                    current, *gate, "--require-counts", before=baseline
+                )
+                self.assertEqual((status, out), (2, ""))
+                self.assertIn(missing, err)
+                self.assertIn("total_functions", err)
+
+    def test_either_summary_can_confirm_counts_before_module_filtering(self):
+        current = report(
+            complexity={
+                "summary": {"functions_parsed": 2},
+                "functions": [{"scope_kind": "module"}, function("deliver")],
+            }
+        )
+        before = report(summary={"total_functions": 0})
+        status, out, err = self.run_review(
+            current, "--require-counts", "--json", "--fail-on", "high", before=before
+        )
+        self.assertEqual((status, err), (1, ""))
+        self.assertEqual(json.loads(out)["gate"]["matched"], 1)
+        status, _, _ = self.run_review(before, "--require-counts", before=before)
+        self.assertEqual(status, 0)
+
+    def test_require_counts_never_silences_an_invalid_second_total(self):
+        bad = report(
+            summary={"total_functions": 0},
+            complexity={"summary": {"functions_parsed": False}, "functions": []},
+        )
+        status, out, err = self.run_review(bad, "--require-counts", "--json")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("functions_parsed", err)
+
     def test_threshold_respects_baseline_and_renames(self):
         before = report(function("parse", 30), function("emit", 10, risk="medium"))
         after = report(
