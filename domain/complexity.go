@@ -353,8 +353,8 @@ type ScanInputs struct {
 	Anchor      string   `json:"anchor" yaml:"anchor"`
 	Directories []string `json:"directories" yaml:"directories"`
 	Files       []string `json:"files" yaml:"files"`
-	// FileAliases maps digests of selected, explicit file spellings (cleaned
-	// with slash separators) to their root-relative digests when different.
+	// FileAliases maps each selected explicit file's first reported spelling
+	// (cleaned, slash-separated, hashed) to its root-relative digest if different.
 	FileAliases map[string]string `json:"file_aliases,omitempty" yaml:"file_aliases,omitempty"`
 }
 

@@ -75,6 +75,10 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 	if inputs.unknown || len(inputs.directories)+len(inputs.files) == 0 {
 		return files, scope, nil
 	}
+	aliases, ok := inputs.reportedAliases(files)
+	if !ok {
+		return files, scope, nil
+	}
 	slices.Sort(inputs.directories)
 	slices.Sort(inputs.files)
 	scope.Inputs = &domain.ScanInputs{
@@ -82,7 +86,7 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 		Anchor:      scanPathDigest(inputs.anchor),
 		Directories: slices.Compact(inputs.directories),
 		Files:       slices.Compact(inputs.files),
-		FileAliases: inputs.aliases,
+		FileAliases: aliases,
 	}
 	return files, scope, nil
 }
@@ -90,7 +94,7 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 type scanInputCollector struct {
 	root, anchor       string
 	directories, files []string
-	aliases            map[string]string
+	selected           map[string]string
 	unknown            bool
 	explicitRoot       bool
 	explicit           []explicitInput
@@ -134,12 +138,46 @@ func (c *scanInputCollector) add(path string, directory, selectedFile bool) {
 		return
 	}
 	c.files = append(c.files, digest)
-	if clean := filepath.Clean(path); selectedFile && clean != rel {
-		if c.aliases == nil {
-			c.aliases = make(map[string]string)
+	if selectedFile {
+		if c.selected == nil {
+			c.selected = make(map[string]string)
 		}
-		c.aliases[scanPathDigest(clean)] = digest
+		c.selected[absolute] = digest
 	}
+}
+
+// reportedAliases mirrors prepareAnalysisPaths: the first spelling of a
+// cleaned absolute identity wins, even when a directory supplied it before
+// the explicit file. Only selected explicit files can acquire aliases.
+func (c *scanInputCollector) reportedAliases(files []string) (map[string]string, bool) {
+	if len(c.selected) == 0 {
+		return nil, true
+	}
+	// Reuse snapshot path resolution without getting the working directory
+	// again for every file in a large directory.
+	cwd, cwdErr := filepath.Abs(".")
+	var aliases map[string]string
+	for _, file := range files {
+		identity, err := capturedIdentityPath(cwd, cwdErr, file)
+		if err != nil {
+			return nil, false
+		}
+		digest, ok := c.selected[identity]
+		if !ok {
+			continue
+		}
+		delete(c.selected, identity)
+		if reported := scanPathDigest(filepath.Clean(file)); reported != digest {
+			if aliases == nil {
+				aliases = make(map[string]string)
+			}
+			aliases[reported] = digest
+		}
+		if len(c.selected) == 0 {
+			return aliases, true
+		}
+	}
+	return nil, false
 }
 
 func scanPathDigest(relative string) string {

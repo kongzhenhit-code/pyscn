@@ -165,3 +165,43 @@ func TestExplicitSourceRootAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestScanInputAliasUsesFirstSelectedPath(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	createTestFile(t, root, "requirements.txt", "")
+	relative := filepath.Join("pkg", "cost.py")
+	absolute := createTestFile(t, root, relative, "def cost(): return 1\n")
+	private := createTestFile(t, root, "ignored.py", "pass")
+	createTestFile(t, root, "cost.py", "pass")
+	selection := domain.PythonFileSelection{ExcludePatterns: []string{"ignored.py"}}
+	for _, tt := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{"directory first", []string{".", absolute}, relative},
+		{"absolute directory first", []string{root, relative}, absolute},
+		{"nested directories", []string{"pkg", root, absolute}, relative},
+		{"relative file first", []string{relative, absolute}, relative},
+		{"absolute file first", []string{absolute, relative, "."}, absolute},
+		{"path containing dot", []string{"./pkg/./cost.py", absolute}, relative},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			paths := append(tt.paths, private)
+			files, scope, err := CollectPythonFilesWithInputs(NewFileReader(), paths, true, selection)
+			require.NoError(t, err)
+			require.NotNil(t, scope.Inputs)
+			require.ElementsMatch(t, []string{scanPathDigest(relative), scanPathDigest("ignored.py")}, scope.Inputs.Files)
+			if tt.want == relative {
+				require.Empty(t, scope.Inputs.FileAliases)
+			} else {
+				require.Equal(t, map[string]string{scanPathDigest(tt.want): scanPathDigest(relative)}, scope.Inputs.FileAliases)
+			}
+			// Recording aliases leaves the public collection result unchanged.
+			want, err := NewFileReader().CollectPythonFiles(paths, true, selection.IncludePatterns, selection.ExcludePatterns)
+			require.NoError(t, err)
+			require.Equal(t, want, files)
+		})
+	}
+}

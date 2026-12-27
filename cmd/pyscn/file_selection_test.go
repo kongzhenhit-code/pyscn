@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -248,5 +249,44 @@ func TestExplicitFileSelectionWarnings(t *testing.T) {
 				require.Equal(t, 1, bytes.Count(stderr.Bytes(), []byte("skipping explicit input")))
 			}
 		})
+	}
+}
+
+func TestAnalyzeOverlappingFileAlias(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	require.NoError(t, os.Mkdir("pkg", 0o755))
+	require.NoError(t, os.WriteFile("requirements.txt", nil, 0o644))
+	relative := filepath.Join("pkg", "cost.py")
+	absolute := filepath.Join(root, relative)
+	require.NoError(t, os.WriteFile(relative, []byte("def cost(): return 1\n"), 0o644))
+	digest := func(path string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.ToSlash(path)))) }
+	for _, paths := range [][]string{{".", absolute}, {root, relative}, {relative, absolute}, {absolute, "pkg", "."}} {
+		var output bytes.Buffer
+		cmd := NewAnalyzeCmd()
+		cmd.SetOut(&output)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"--select", "complexity,deps", "--json", "-o", "-"}, paths...))
+		require.NoError(t, cmd.Execute())
+		var report struct {
+			Complexity struct {
+				Inputs    *domain.ScanInputs `json:"scan_inputs"`
+				Functions []struct {
+					Path string `json:"file_path"`
+				} `json:"functions"`
+			} `json:"complexity"`
+		}
+		require.NoError(t, json.Unmarshal(output.Bytes(), &report))
+		inputs := report.Complexity.Inputs
+		require.NotNil(t, inputs)
+		require.Equal(t, []string{digest(relative)}, inputs.Files)
+		require.Len(t, report.Complexity.Functions, 2)
+		for _, fn := range report.Complexity.Functions {
+			if alias := digest(filepath.Clean(fn.Path)); alias != digest(relative) {
+				require.Equal(t, map[string]string{alias: digest(relative)}, inputs.FileAliases, paths)
+			} else {
+				require.Empty(t, inputs.FileAliases, paths)
+			}
+		}
 	}
 }
