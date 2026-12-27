@@ -175,6 +175,62 @@ func TestAnalyzeCommandOutputFlag(t *testing.T) {
 	assertNoReportsDir()
 }
 
+func TestAnalyzeCommandReportUnchanged(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for path, source := range map[string]string{
+		"app.py":     "def tiny(): return 1\n\ndef choose(x):\n    if x: return 1\n    if x is None: return 2\n    return 3\n",
+		"ignored.py": "def ignored(): return 0\n",
+	} {
+		if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, configured string
+		flags            []string
+		wantRows         int
+	}{
+		{"inherit project filters", "false", nil, 0},
+		{"keep project report_unchanged", "false", []string{"--min-complexity", "1"}, 1},
+		{"show all scopes", "false", []string{"--min-complexity", "1", "--report-unchanged"}, 3},
+		{"explicit false", "true", []string{"--min-complexity", "1", "--report-unchanged=false"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := `[analysis]
+exclude_patterns = ["**/ignored.py"]
+[complexity]
+low_threshold = 1
+medium_threshold = 2
+min_complexity = 9
+report_unchanged = ` + tc.configured
+			if err := os.WriteFile(".pyscn.toml", []byte(config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout bytes.Buffer
+			cmd := NewAnalyzeCmd()
+			cmd.SetOut(&stdout)
+			cmd.SetErr(io.Discard)
+			args := append([]string{"--json", "--output", "-", "--select", "complexity"}, tc.flags...)
+			cmd.SetArgs(append(args, "."))
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			var report domain.AnalyzeResponse
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			scopes := report.Complexity
+			// Only the module, tiny and choose are in scope, whatever the presentation filters.
+			if scopes == nil || scopes.Summary.TotalFunctions != 3 || len(scopes.Functions) != tc.wantRows {
+				t.Fatalf("want %d of 3 scopes, got %+v", tc.wantRows, scopes)
+			}
+			if tc.wantRows > 0 && (scopes.Functions[0].Name != "choose" || scopes.Functions[0].RiskLevel != domain.RiskLevelHigh) {
+				t.Fatalf("project thresholds must still apply: %+v", scopes.Functions)
+			}
+		})
+	}
+}
+
 // TestCheckCommandInterface tests the check command interface
 func TestCheckCommandInterface(t *testing.T) {
 	checkCmd := NewCheckCommand()

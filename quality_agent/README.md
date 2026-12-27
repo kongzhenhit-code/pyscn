@@ -14,13 +14,15 @@ python3 quality_agent/review.py quality_agent --top 3
 
 将 `quality_agent` 参数换成要评审的 Python 项目目录。每条建议标出路径、行号、函数名、圈复杂度、认知复杂度和嵌套深度。助手按 pyscn 的高、中风险等级排序，同级按这三项指标降序排列。建议来自指标规则，需结合源码复核。
 
+目录评审会显式指定 `--min-complexity 1`，保留项目的文件排除规则和风险阈值。若项目设置了 `report_unchanged = false` 且汇总显示确实缺行，助手会追加 `--report-unchanged` 重扫一次。直接运行 `pyscn analyze` 且省略开关时，仍沿用项目配置。
+
 ## 只看与基线的差异
 
-在改代码前保存基线，改完后在同一路径、同一版本和配置下再扫一次。以下示例用临时目录保存报告，避免把它们提交到仓库。
+在改代码前保存基线，改完后在同一路径、同一版本和配置下再扫一次。以下示例使用本仓库构建的 pyscn。旧版若不支持 `--report-unchanged`，请确认项目的 `report_unchanged` 为 `true`，并在保存基线时省略该开关。
 
 ```sh
 reports=$(mktemp -d)
-(cd quality_agent && pyscn analyze --select complexity --json --output - .) > "$reports/before.json"
+(cd quality_agent && pyscn analyze --select complexity --min-complexity 1 --report-unchanged --json --output - .) > "$reports/before.json"
 # 完成待评审的代码改动后再执行下面一行
 python3 quality_agent/review.py quality_agent --baseline "$reports/before.json" --top 5
 ```
