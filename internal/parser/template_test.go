@@ -77,6 +77,8 @@ func TestTemplateBoundaries(t *testing.T) {
 	p := New()
 	for _, src := range []string{
 		`t"{(lambda x:x)}"`, `t"\x20\u00E9\U0010ffff"`, `T"\\xzz"`, `rt"\xzz"`, `Tr"\uZZZZ"`,
+		`t"{x:\u3000>{width}}"`, `T"{x:{w:\x20}}"`, `t"{x:>{w}\U0001F600}"`,
+		`t"{x:\\x2}"`, `rt"{x:\x2}"`, `Tr"{x:{w:\u0}}"`, `t"{x:{r'\x2'}}"`,
 		`del table[t"{key}"]`, `del t"{key}".value`, `x = not"quoted" and t"yes"`,
 		"match x:\n    case 'name' if t'ok': pass", "match t'x':\n    case 'name': pass",
 		`f"{x!a}" "suffix"`, `b"left" br"right"`, `t"one"t"two"`,
@@ -90,10 +92,38 @@ func TestTemplateBoundaries(t *testing.T) {
 		"match x:\n    case t'hi': pass", "match x:\n    case A(k=t'hi'): pass",
 		"match x:\n    case {t'key': value}: pass", "match x:\n    case 'text' | t'hi': pass",
 		`t"\xzz"`, `t"\u123"`, `t"\U00110000"`, `t"{lambda x: x}"`,
+		`t"{x:\x2}"`, `T"{x:\u12{w}22}"`, `t"{x:>{width}\U00110000}"`,
+		`t"{x:{width:\x2}}"`, `t"{x:{w}\uZZZZ{p}}"`,
 		`t"{x:>{w!z}}"`, `f"{x!z}"`, `b"abc" "def"`,
 	} {
 		if _, err := p.Parse(context.Background(), []byte(src+"\n")); err == nil {
 			t.Errorf("accepted %q", src)
+		}
+	}
+}
+
+func TestTemplateFormatNewlines(t *testing.T) {
+	p := New()
+	for _, prefix := range []string{"t", "rt", "Tr"} {
+		for _, lines := range []string{"\n", "\r\n"} {
+			for _, source := range []string{
+				"'{x:" + lines + ">8}'",
+				"'{x:\\\\" + lines + ">8}'",
+				"'{x:{w:" + lines + "}}'",
+			} {
+				if _, err := p.Parse(context.Background(), []byte(prefix+source+"\n")); err == nil {
+					t.Errorf("accepted %q", prefix+source)
+				}
+			}
+			for _, source := range []string{
+				"'{x:\\" + lines + ">8}'",
+				"'{x:{" + lines + "w}}'",
+				"'''{x:" + lines + ">8}'''",
+			} {
+				if _, err := p.Parse(context.Background(), []byte(prefix+source+"\n")); err != nil {
+					t.Errorf("rejected %q: %v", prefix+source, err)
+				}
+			}
 		}
 	}
 }

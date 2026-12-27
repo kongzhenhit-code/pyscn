@@ -113,16 +113,77 @@ func invalidTemplate(n *sitter.Node, source []byte) string {
 		break
 	}
 	start := n.Child(0)
-	if start == nil || bytes.ContainsAny(source[start.StartByte():start.EndByte()], "rR") {
+	if start == nil {
 		return ""
+	}
+	prefix := source[start.StartByte():start.EndByte()]
+	mode := templateMode{
+		raw:    bytes.ContainsAny(prefix, "rR"),
+		triple: len(prefix) >= 4, // t or rt/tr followed by one or three quotes
 	}
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		part := n.NamedChild(i)
-		if part.Type() == "string_content" && invalidNumericEscape(part.Content(source)) {
+		if part.Type() == "string_content" && !mode.raw && invalidNumericEscape(part.Content(source)) {
 			return "an invalid numeric escape in a template literal"
+		}
+		if part.Type() == "interpolation" && mode.invalidFormat(part, source) {
+			return "an invalid escape or newline in a template format specifier"
 		}
 	}
 	return ""
+}
+
+type templateMode struct {
+	raw, triple bool
+}
+
+// Format specifier text lives between replacement fields, without its own
+// string_content nodes. Skip each expression but check its nested specifier.
+func (m templateMode) invalidFormat(field *sitter.Node, source []byte) bool {
+	spec := field.ChildByFieldName("format_specifier")
+	if spec == nil {
+		return false
+	}
+	cursor := spec.StartByte()
+	for i := 0; i < int(spec.NamedChildCount()); i++ {
+		child := spec.NamedChild(i)
+		if child.Type() != "format_expression" {
+			continue
+		}
+		if m.invalidText(source[cursor:child.StartByte()]) || m.invalidFormat(child, source) {
+			return true
+		}
+		cursor = child.EndByte()
+	}
+	// The parser can leave trailing whitespace outside the specifier node.
+	end := spec.EndByte()
+	if close := field.EndByte(); close > end && source[close-1] == '}' {
+		end = close - 1
+	}
+	return m.invalidText(source[cursor:end])
+}
+
+func (m templateMode) invalidText(text []byte) bool {
+	if !m.raw && invalidNumericEscape(string(text)) {
+		return true
+	}
+	if m.triple {
+		return false
+	}
+	// Only an odd run of backslashes continues a single-quoted literal
+	// across a physical line break, including in a raw template.
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\r', '\n':
+			return true
+		case '\\':
+			i++
+			if i+1 < len(text) && text[i] == '\r' && text[i+1] == '\n' {
+				i++
+			}
+		}
+	}
+	return false
 }
 
 // The legacy scanner treats truncated escapes as ordinary content.
