@@ -105,7 +105,8 @@ def function_rows(data):
 
 def parse_report(raw):
     functions = []
-    for i, row in enumerate(function_rows(json.loads(raw))):
+    data = json.loads(raw)
+    for i, row in enumerate(function_rows(data)):
         try:
             if row["scope_kind"] in ("module", "class"):
                 continue
@@ -115,6 +116,213 @@ def parse_report(raw):
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
+    return FunctionReport(index_functions(functions), comparison_settings(data["complexity"]))
+
+
+RISK_THRESHOLDS = (
+    "low_threshold",
+    "medium_threshold",
+    "cognitive_complexity_threshold",
+    "nesting_depth_threshold",
+)
+
+
+COUNTING_RULES = {
+    "cyclomatic_revision": "圈复杂度",
+    "nesting_revision": "嵌套深度",
+}
+
+
+def counting_revisions(section):
+    revisions = {}
+    for key in COUNTING_RULES:
+        if key not in section:
+            continue
+        value = section[key]
+        if type(value) is not int or value < 1:
+            raise ReportError(f"complexity.{key} 必须是正整数")
+        revisions[key] = value
+    return revisions
+
+
+def _validate_setting(field, key, value):
+    if key == "recursive":
+        if type(value) is not bool:
+            raise ReportError(f"complexity.{field}.recursive 必须是布尔值")
+    elif type(value) is not int or value < 1:
+        raise ReportError(f"complexity.{field}.{key} 必须是正整数")
+
+
+def _merge_settings(values, field, settings):
+    if not isinstance(settings, dict):
+        raise ReportError(f"complexity.{field} 必须是对象")
+    for key in (*RISK_THRESHOLDS, "recursive"):
+        if key not in settings:
+            continue
+        value = settings[key]
+        _validate_setting(field, key, value)
+        if values.setdefault(key, value) != value:
+            raise ReportError(f"complexity.config 与 complexity.request 的 {key} 不一致")
+
+
+def comparison_settings(section):
+    """Read the effective settings reported by pyscn, without filling in defaults."""
+    values = counting_revisions(section)
+    if "scan_inputs" in section:
+        values["scan_inputs"] = scan_inputs(section["scan_inputs"])
+    if "file_selection_fingerprint" in section:
+        fingerprint = section["file_selection_fingerprint"]
+        if (
+            not isinstance(fingerprint, str)
+            or not fingerprint.startswith(("v1:", "v2:"))
+            or not _digest(fingerprint[3:])
+        ):
+            raise ReportError("complexity.file_selection_fingerprint 格式或版本不受支持")
+        values["file_selection_fingerprint"] = fingerprint
+    for field in ("config", "request"):
+        _merge_settings(values, field, section.get(field, {}))
+    low = values.get("low_threshold")
+    medium = values.get("medium_threshold")
+    if low is not None and medium is not None and low >= medium:
+        raise ReportError("medium_threshold 必须大于 low_threshold")
+    return values
+
+
+class FunctionReport(dict):
+    def __init__(self, functions, settings):
+        super().__init__(functions)
+        self.settings = settings
+
+
+def _digest(value):
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def scan_inputs(record):
+    """Validate v1 entry hashes even when only one side supplies a manifest."""
+    invalid = "complexity.scan_inputs 扫描入口清单格式或版本不受支持"
+    if not isinstance(record, dict) or record.keys() - {
+        "version",
+        "anchor",
+        "directories",
+        "files",
+        "file_aliases",
+    }:
+        raise ReportError(invalid)
+    if (
+        type(record.get("version")) is not int
+        or record["version"] != 1
+        or not _digest(record.get("anchor"))
+    ):
+        raise ReportError(invalid)
+    for field in ("directories", "files"):
+        hashes = record.get(field)
+        if (
+            not isinstance(hashes, list)
+            or not all(map(_digest, hashes))
+            or hashes != sorted(set(hashes))
+        ):
+            raise ReportError(invalid)
+    files = set(record["files"])
+    directories = set(record["directories"])
+    if not (files or directories) or files & directories:
+        raise ReportError(invalid)
+    aliases = record.get("file_aliases", {})
+    if not isinstance(aliases, dict) or any(
+        not _digest(key) or not _digest(value) or value not in files or key == value
+        for key, value in aliases.items()
+    ):
+        raise ReportError(invalid)
+    return record
+
+
+def _entry_hash(path):
+    import hashlib
+
+    return hashlib.sha256(path.replace(os.sep, "/").encode("utf-8")).hexdigest()
+
+
+def _entry_names(inputs):
+    # An aliased entry's root-relative name might be a *different* file
+    # discovered inside a directory. Trust only its known caller spellings.
+    # A spelling can itself equal another entry hash. Resolve it just once.
+    aliases = inputs.get("file_aliases", {})
+    direct = set(inputs["files"]) - set(aliases.values())
+    return {key: key for key in direct} | aliases
+
+
+def check_inputs(before, after, alignment):
+    error = "基线与当前报告的扫描入口或筛选根位置不同，请核对显式文件、目录和改名映射后重新扫描"
+    if before["anchor"] != after["anchor"] or before["directories"] != after["directories"]:
+        raise ReportError(error)
+    sources, targets = set(before["files"]), set(after["files"])
+    if len(sources) != len(targets):
+        raise ReportError(error)
+
+    # Only whole-file moves can relabel an explicit input. A function record
+    # discovered inside a directory does not by itself establish an entry.
+    mapping = alignment if isinstance(alignment, dict) else alignment.files
+    old_names, new_names = _entry_names(before), _entry_names(after)
+    moves = {}
+    for source, target in mapping.items():
+        old = old_names.get(_entry_hash(source))
+        new = new_names.get(_entry_hash(target))
+        if (old is None) != (new is None):
+            raise ReportError(error)
+        if old is not None and moves.setdefault(old, new) != new:
+            raise ReportError(error)
+    if {moves.get(key, key) for key in sources} != targets:
+        raise ReportError(error)
+
+
+def check_counting_rules(before, after):
+    # Each metric can evolve independently. Keep pairs of unmarked legacy reports readable.
+    for key, name in COUNTING_RULES.items():
+        if before.get(key) != after.get(key):
+            old, new = before.get(key, "未标记"), after.get(key, "未标记")
+            raise ReportError(
+                f"无法确认两份报告的{name}计数规则一致，{key} {old} → {new}。"
+                "请用同一版本的 pyscn 重新扫描两个版本的代码"
+            )
+
+
+def check_settings(current, baseline, renames=()):
+    if not isinstance(current, FunctionReport) or not isinstance(baseline, FunctionReport):
+        return
+    before, after = baseline.settings, current.settings
+    check_counting_rules(before, after)
+    if "scan_inputs" in before and "scan_inputs" in after:
+        alignment = rename_map(renames) if renames else {}
+        check_inputs(before["scan_inputs"], after["scan_inputs"], alignment)
+    scope = "file_selection_fingerprint"
+    # Version 2 enables explicit source directories that older scans may silently skip.
+    old_scope, new_scope = before.get(scope, ""), after.get(scope, "")
+    known_pair = scope in before and scope in after
+    if old_scope != new_scope and (
+        known_pair or old_scope.startswith("v2:") or new_scope.startswith("v2:")
+    ):
+        raise ReportError(
+            "基线与当前报告的文件筛选规则不同，请用相同的包含和排除规则重新扫描两个版本"
+        )
+    if "recursive" in before and "recursive" in after and before["recursive"] != after["recursive"]:
+        old, new = str(before["recursive"]).lower(), str(after["recursive"]).lower()
+        raise ReportError(
+            f"基线与当前报告的递归设置不同，recursive {old} → {new}。请用相同递归设置重新扫描两个版本"
+        )
+    changes = [
+        f"{key} {before[key]} → {after[key]}"
+        for key in RISK_THRESHOLDS
+        if key in before and key in after and before[key] != after[key]
+    ]
+    if changes:
+        raise ReportError(
+            f"基线与当前报告的风险阈值不一致，{'，'.join(changes)}。请用相同阈值重新扫描两个版本"
+        )
+
+
+def index_functions(functions):
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
     seen = Counter()
@@ -161,6 +369,7 @@ def align_baseline(current, baseline, mapping):
 
 
 def candidates(current, baseline):
+    check_settings(current, baseline)
     ranked = []
     for key, fn in current.items():
         if fn.risk == "low":
@@ -197,6 +406,11 @@ def rank_changes(current, baseline, renames):
     if renames:
         if baseline is None:
             raise ValueError("--rename 需要同时指定 --baseline")
+        from collections.abc import Iterator
+
+        if isinstance(renames, Iterator):
+            renames = tuple(renames)
+        check_settings(current, baseline, renames)
         baseline = align_baseline(current, baseline, rename_map(renames))
     return candidates(current, baseline)
 
