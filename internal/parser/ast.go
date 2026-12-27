@@ -142,6 +142,9 @@ type Node struct {
 	Module    string   // For imports
 	Names     []string // For imports
 	Level     int      // For relative imports
+
+	// On NodeTry, handlers may process separate subgroups in source order.
+	IsTryStar bool `json:",omitempty" yaml:",omitempty"`
 }
 
 // CloneNode returns an independent copy of an AST while preserving shared
@@ -448,6 +451,7 @@ func (n *Node) Copy() *Node {
 		Names:    append([]string{}, n.Names...),
 		Level:    n.Level,
 	}
+	copied.IsTryStar = n.IsTryStar
 	copied.Value = n.Value
 	if valueNode, ok := n.Value.(*Node); ok {
 		copiedValue := valueNode.Copy()

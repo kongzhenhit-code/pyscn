@@ -172,6 +172,10 @@ The try handler creates:
 
 The `exceptionStack` tracks nesting so that `raise`, `break`, `continue`, and `return` inside try blocks properly route through `finally` blocks before reaching their destination.
 
+For [exception groups (PEP 654)](https://peps.python.org/pep-0654/), the parser marks the try node with `IsTryStar`. Different subgroups can run multiple `except*` handlers in source order. After a handler, a chain of dispatch blocks lets the remaining exceptions enter or skip each later handler. A new exception raised inside a handler does not re-enter that handler. The graph approximates possible paths without tracking individual exception types, exact subgroup membership or the final merging of unhandled and newly raised exceptions. It cannot establish which exceptions were caught at runtime.
+
+Use the usual `except* (A, B) as errors:` spelling for a group of types. The bundled grammar can reject a separated star before a parenthesized tuple, such as `except * (A, B):`.
+
 #### Match Statement Handling (Python 3.10+)
 
 Each `case` clause creates a separate block connected from the match evaluation block via `EdgeCondTrue`. A fallback `EdgeCondFalse` connects to the merge block for the no-match scenario.
@@ -210,7 +214,7 @@ When the CFG has its original AST node, user-facing statement counters are deriv
 |---|---|
 | `IfStatements` | `if` / `elif` syntax nodes |
 | `LoopStatements` | `for`, `async for`, and `while` syntax nodes |
-| `ExceptionHandlers` | `except` clauses |
+| `ExceptionHandlers` | `except` and `except*` clauses |
 | `SwitchCases` | `match` cases |
 
 For parser-backed CFGs, Python AST metrics replace the synthetic single match decision with the actual number of `case` clauses and retain per-`except` counting. CFG-only callers use the core edge breakdown. This preserves pyscn's established output while sharing the language-neutral graph computation.
@@ -232,7 +236,7 @@ The following table maps Python syntax to how it affects the complexity count:
 | `if` / `elif` | `EdgeCondTrue` + `EdgeCondFalse` | +1 per condition |
 | `for` / `async for` | `EdgeCondTrue` + `EdgeCondFalse` + `EdgeLoop` | +1 (loop condition) |
 | `while` | `EdgeCondTrue` + `EdgeCondFalse` + `EdgeLoop` | +1 (loop condition) |
-| `except` clause | `EdgeException` from try block | +1 per handler |
+| `except` or `except*` clause | `EdgeException` from try block | +1 per handler |
 | `match` / `case` | `EdgeCondTrue` per case | +1 per case (via switchCases counter) |
 | Conditional expression (`a if c else b`) | Not modeled in CFG | +1 each, counted from the AST wherever it appears (return values, assignments, call arguments, nested conditional expressions, lambda bodies) |
 | `and` / `or` | Not directly modeled in CFG | Not counted (short-circuit not modeled) |
@@ -271,6 +275,20 @@ def group(rows):
     }
 ```
 
+Revision 5 counts each `except*` handler once and includes decisions in its body. It also retains the type expression in handlers with an `as` binding. A tuple of types, or an unparenthesized list allowed by [PEP 758](https://peps.python.org/pep-0758/), still counts as one handler. In this example the base path, two handlers, one loop and one condition give a complexity of 5.
+
+```python
+def process(run, log):
+    try:
+        run()
+    except* ValueError as batch:
+        for error in batch.exceptions:
+            if error.args:
+                log(error)
+    except* OSError:
+        log("I/O failed")
+```
+
 When comparing code versions, rescan both with the same analyzer. Reports with different `complexity.cyclomatic_revision` values use different counting rules, so even unchanged code can appear to regress.
 
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
@@ -286,6 +304,8 @@ In addition to cyclomatic complexity, pyscn calculates the maximum nesting depth
 An `elif`, `else`, `except` or `finally` arm adds no extra level. A statement's test and iterator expressions use the depth before the statement's own increment. An `elif` test shares the depth of the initial `if` test. An explicit `if` inside an `else` body is a nested statement. Each comprehension counts once regardless of the number of clauses. Nested function and class definitions belong to separate scopes.
 
 Nesting revision 2 follows expressions through assignments, returns, calls and other AST fields. For example, `return [sum(v for v in row) for row in rows]` has depth 2 because the generator is inside the list comprehension. When multiple constructs reach the maximum depth, `deepest_nesting_line` reports the earliest source line.
+
+Nesting revision 3 visits the restored exception subtrees. Each `except*` suite shares the depth of the try body, so the example above reaches depth 3 at `if error.args`.
 
 The report field `complexity.nesting_revision` tracks this change independently of `complexity.cyclomatic_revision`. Older reports may omit it. Rescan both versions with the same analyzer before comparing depth or risk levels.
 

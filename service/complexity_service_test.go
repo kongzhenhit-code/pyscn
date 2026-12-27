@@ -1014,8 +1014,8 @@ func TestComplexityService_CyclomaticRevision(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(raw, &report))
 			require.Equal(t, 2, report.Schema)
-			require.Equal(t, 4, report.Complexity.Revision)
-			require.Equal(t, 2, report.Complexity.Nesting)
+			require.Equal(t, 5, report.Complexity.Revision)
+			require.Equal(t, 3, report.Complexity.Nesting)
 		})
 	}
 }

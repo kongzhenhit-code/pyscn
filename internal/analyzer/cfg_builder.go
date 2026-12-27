@@ -74,6 +74,7 @@ type exceptionContext struct {
 	handlers          []*BasicBlock // Exception handler blocks
 	elseBlock         *BasicBlock   // Try else clause (optional)
 	processingFinally bool          // True while processing the finally block body
+	groupNext         *BasicBlock   // Remaining subgroups after an except* handler
 }
 
 // CFGBuilder builds control flow graphs from AST nodes
@@ -1032,8 +1033,24 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 		b.cfg.ConnectBlocks(tryBlock, handlerBlock, EdgeException)
 	}
 
+	afterHandlers := exitBlock
+	if finallyBlock != nil {
+		afterHandlers = finallyBlock
+	}
+	var remaining []*BasicBlock
+	if stmt.IsTryStar {
+		// Newly raised exceptions cannot re-enter this group's handlers.
+		exceptionCtx.handlers = nil
+		remaining = b.groupContinuations(handlers, afterHandlers)
+	}
+
 	// Process exception handlers
 	for i, handler := range stmt.Handlers {
+		nextAfterHandler := afterHandlers
+		if i < len(remaining) {
+			nextAfterHandler = remaining[i]
+			exceptionCtx.groupNext = nextAfterHandler
+		}
 		handlerBlock := handlers[i]
 		b.currentBlock = handlerBlock
 
@@ -1045,14 +1062,7 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 			b.processStatement(handlerStmt)
 		}
 
-		// Handler flows to finally (if present) or exit
-		var nextAfterHandler *BasicBlock
-		if finallyBlock != nil {
-			nextAfterHandler = finallyBlock
-		} else {
-			nextAfterHandler = exitBlock
-		}
-
+		exceptionCtx.groupNext = nil
 		if !b.hasSuccessor(b.currentBlock, b.cfg.Exit) {
 			b.cfg.ConnectBlocks(b.currentBlock, nextAfterHandler, EdgeNormal)
 		}
@@ -1173,6 +1183,24 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 	b.currentBlock = exitBlock
 }
 
+// groupContinuations shares a linear chain of optional later handlers.
+// A remaining subgroup can match the next clause or skip it. Keep those
+// edges exceptional: the AST already counts each clause as one decision.
+func (b *CFGBuilder) groupContinuations(handlers []*BasicBlock, done *BasicBlock) []*BasicBlock {
+	if len(handlers) < 2 {
+		return nil
+	}
+	next := make([]*BasicBlock, len(handlers)-1)
+	for i := len(handlers) - 1; i > 0; i-- {
+		dispatch := b.createBlock("except_group_remainder")
+		b.cfg.ConnectBlocks(dispatch, handlers[i], EdgeException)
+		b.cfg.ConnectBlocks(dispatch, done, EdgeNormal)
+		next[i-1] = dispatch
+		done = dispatch
+	}
+	return next
+}
+
 // processRaiseStatement handles raise statements
 func (b *CFGBuilder) processRaiseStatement(stmt *parser.Node) {
 	// Add raise statement to current block
@@ -1193,6 +1221,11 @@ func (b *CFGBuilder) processRaiseStatement(stmt *parser.Node) {
 		// Remember the first non-processing context for fallback to handlers
 		if fallbackExceptionCtx == nil {
 			fallbackExceptionCtx = exceptionCtx
+			// A raise in an except* suite doesn't cancel the remaining
+			// subgroups. Their exact split and final merge are not modeled.
+			if exceptionCtx.groupNext != nil {
+				b.cfg.ConnectBlocks(b.currentBlock, exceptionCtx.groupNext, EdgeException)
+			}
 		}
 		if exceptionCtx.finallyBlock != nil {
 			targetFinallyBlock = exceptionCtx.finallyBlock

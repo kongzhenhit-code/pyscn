@@ -108,11 +108,13 @@ func (r *complexityFileResults) empty() bool {
 // Bump only when the cyclomatic counting rules change. Revision 2 counts
 // every comprehension filter. Revision 3 also counts decisions in **expr
 // operands of dictionary displays. Revision 4 preserves comprehension
-// elements after comments and line continuations.
-const cyclomaticRevision = 4
+// elements after comments and line continuations. Revision 5 includes
+// except* handlers and the type expression of aliased handlers.
+const cyclomaticRevision = 5
 
 // Revision 2 traverses all expression children in the owning scope.
-const nestingRevision = 2
+// Revision 3 includes the previously omitted exception subtrees.
+const nestingRevision = 3
 
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.

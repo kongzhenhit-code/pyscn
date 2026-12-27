@@ -506,8 +506,10 @@ func (b *ASTBuilder) buildTryStatement(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child != nil && child.Type() == "except_clause" {
+		if child != nil && (child.Type() == "except_clause" || child.Type() == "except_group_clause") {
 			if handler := b.buildExceptHandler(child); handler != nil {
+				node.IsTryStar = isGroupClause(child)
+				handler.Parent = node
 				node.Handlers = append(node.Handlers, handler)
 			}
 		}
@@ -1927,13 +1929,17 @@ func (b *ASTBuilder) buildExceptHandler(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child == nil {
+		if child == nil || b.isTrivia(child) {
 			continue
 		}
 		switch child.Type() {
-		case "as_pattern":
-			// Exception type and optional name
-			if exType := b.getChildByFieldName(child, "type"); exType != nil {
+		case "as_pattern", "list_splat":
+			// Only the alias has a field name in tree-sitter-python.
+			exType := child.NamedChild(0)
+			if exType != nil && exType.Type() == "list_splat" {
+				exType = exType.NamedChild(0)
+			}
+			if exType != nil {
 				types = append(types, b.buildNode(exType))
 			}
 			if alias := b.getChildByFieldName(child, "alias"); alias != nil {
@@ -1944,7 +1950,7 @@ func (b *ASTBuilder) buildExceptHandler(tsNode *sitter.Node) *Node {
 			if body := b.buildNode(child); body != nil {
 				node.Body = b.extractBlockBody(body, node)
 			}
-		case "except", ":", ",":
+		case "except", "except*", ":", ",":
 		case "ERROR":
 			errChildCount := int(child.ChildCount())
 			for j := 0; j < errChildCount; j++ {
