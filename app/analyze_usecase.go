@@ -459,9 +459,10 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	}
 
 	// Validate and collect files using configured patterns
+	reader, projectRoot := service.ResolveProjectReader(uc.fileReader, paths, executionCfg.ProjectRoot)
 	selection := executionCfg.PythonFileSelection()
 	analysisFiles, scanScope, err := service.CollectPythonFilesWithInputs(
-		uc.fileReader, paths, executionCfg.Recursive, selection,
+		reader, paths, executionCfg.Recursive, selection,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect Python files: %w", err)
@@ -470,7 +471,7 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	moduleFiles := analysisFiles
 	if uc.needsModuleGraph(useCaseCfg) {
 		selection = selection.ForModules()
-		moduleFiles, err = uc.fileReader.CollectPythonFiles(
+		moduleFiles, err = reader.CollectPythonFiles(
 			paths,
 			executionCfg.Recursive,
 			selection.IncludePatterns,
@@ -501,10 +502,6 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	// timings recorded by previous runs on this project (if any)
 	estimatedSeconds := uc.estimateTaskSeconds(len(allFiles), useCaseCfg, executionCfg)
 
-	projectRoot := executionCfg.ProjectRoot
-	if projectRoot == "" {
-		projectRoot = service.FindProjectRoot(paths)
-	}
 	snapshot := service.BuildAnalysisProjectSnapshot(ctx, analysisFiles, moduleFiles, service.ProjectSnapshotOptions{
 		IncludeRawMetrics: uc.complexityUseCase != nil && !useCaseCfg.SkipComplexity,
 		ProjectRoot:       projectRoot,

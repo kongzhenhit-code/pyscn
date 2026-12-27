@@ -65,7 +65,7 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 		return files, ScanScope{Fingerprint: selection.Fingerprint(false)}, err
 	}
 
-	root, anchored := findProjectRoot(paths)
+	root, anchored := f.selectionRoot(paths)
 	inputs := &scanInputCollector{root: root, anchor: ".", directories: []string{}, files: []string{}, unknown: !anchored}
 	files, err := f.collectPythonFiles(paths, recursive, selection, root, inputs)
 	if err != nil {

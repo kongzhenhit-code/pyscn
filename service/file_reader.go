@@ -11,17 +11,43 @@ import (
 )
 
 // FileReaderImpl implements the FileReader interface
-type FileReaderImpl struct{}
+type FileReaderImpl struct {
+	projectRoot string
+	anchored    bool
+}
 
 // NewFileReader creates a new file reader service
 func NewFileReader() *FileReaderImpl {
 	return &FileReaderImpl{}
 }
 
+// ResolveProjectReader binds the built-in reader to the snapshot's root for
+// one analysis. The loader resolves a configured root to an absolute path.
+// Otherwise discover it once, preserving whether the root was only inferred.
+// Custom readers keep their own selection policy.
+func ResolveProjectReader(reader domain.FileReader, paths []string, configuredRoot string) (domain.FileReader, string) {
+	root, anchored := configuredRoot, true
+	if root == "" {
+		root, anchored = findProjectRoot(paths)
+	}
+	if _, ok := reader.(*FileReaderImpl); ok {
+		reader = &FileReaderImpl{projectRoot: root, anchored: anchored}
+	}
+	return reader, root
+}
+
+func (f *FileReaderImpl) selectionRoot(paths []string) (string, bool) {
+	if f.projectRoot != "" {
+		return f.projectRoot, f.anchored
+	}
+	return findProjectRoot(paths)
+}
+
 // CollectPythonFiles recursively finds all Python files in the given paths
 func (f *FileReaderImpl) CollectPythonFiles(paths []string, recursive bool, includePatterns, excludePatterns []string) ([]string, error) {
 	selection := domain.PythonFileSelection{IncludePatterns: includePatterns, ExcludePatterns: excludePatterns}
-	return f.collectPythonFiles(paths, recursive, selection, FindProjectRoot(paths), nil)
+	root, _ := f.selectionRoot(paths)
+	return f.collectPythonFiles(paths, recursive, selection, root, nil)
 }
 
 func (f *FileReaderImpl) collectPythonFiles(paths []string, recursive bool, selection domain.PythonFileSelection, projectRoot string, inputs *scanInputCollector) ([]string, error) {

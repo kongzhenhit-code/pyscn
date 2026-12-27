@@ -216,6 +216,21 @@ Warning: skipping explicit input "plugin_test.py": matched exclude_patterns rule
 
 Exclusions take precedence over includes. Review `[analysis].exclude_patterns` before changing it, since a nonempty list replaces the defaults. Module analysis extends Python rules to matching `.pyi` files. Directory discovery stays quiet about filtered files, and `pyscn check --quiet` suppresses these notices. The notices leave JSON reports and exit codes unchanged.
 
+### Select files relative to a configured root
+
+`pyscn analyze` and `pyscn check` use the same project root for file selection, module analysis and the project snapshot. For example, run `pyscn analyze --config ci/audit.toml .` with the following configuration.
+
+```toml
+# ci/audit.toml
+project_root = "../src"
+
+[analysis]
+include_patterns = ["pkg/*.py"]
+exclude_patterns = ["pkg/generated.py"]
+```
+
+The loader resolves `../src` relative to `ci/audit.toml`. The patterns select `src/pkg/*.py` except `src/pkg/generated.py`. This also selects a production file named `src/pkg/logic_test.py` because the nonempty exclusion list replaces the defaults. If `project_root` is omitted, pyscn keeps its usual root discovery from the scan targets. Rescan both revisions before comparing reports made with an explicit root.
+
 ### Overlapping scan inputs
 
 When a directory and an explicit file select the same source, the report uses the first path encountered. For example, running `pyscn analyze . "$PWD/pkg/cost.py"` from the project root reports `pkg/cost.py` once. For comparisons, use the path shown in the report. The `complexity.scan_inputs.file_aliases` mapping follows that same spelling when it differs from the project-relative name. The directory and explicit file remain separate scan inputs.

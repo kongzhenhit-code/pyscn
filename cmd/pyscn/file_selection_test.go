@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,13 +112,85 @@ func TestAnalyzeScanInputs(t *testing.T) {
 	require.NoError(t, os.Remove("a/run.py"))
 	require.Equal(t, root, scan("."))
 
-	// The reader discovers its own filter root, even when the snapshot uses --config.
+	// Explicit configuration controls the filter root as well as the snapshot.
 	require.NoError(t, os.WriteFile("ci.toml", []byte("project_root=\".\"\n"), 0o644))
 	for _, dir := range []string{"a", "b"} {
 		require.NoError(t, os.WriteFile(".pyscn.toml", []byte("project_root=\""+dir+"\"\n"), 0o644))
 		require.Equal(t, &inputs{1, digest(dir), []string{digest("..")}, []string{}, nil},
-			scan("--config", "ci.toml", "."))
-		require.Nil(t, scan("--config", "ci.toml", "main.py"))
+			scan("."))
+		require.Nil(t, scan("main.py"))
+		require.Equal(t, root, scan("--config", "ci.toml", "."))
+		require.Equal(t, &inputs{1, digest("."), []string{}, []string{digest("main.py")}, nil},
+			scan("--config", "ci.toml", "main.py"))
+	}
+}
+
+func TestConfiguredProjectRootSelection(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.MkdirAll("src/pkg", 0o755))
+	require.NoError(t, os.Mkdir("ci", 0o755))
+	write := func(name, contents string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(name, []byte(contents), 0o644))
+	}
+	write("requirements.txt", "")
+	write("src/entry.py", "def start(): return 1\n")
+	write("src/pkg/logic_test.py", "def run(x): return 1 if x else 2\n")
+	write("src/pkg/types.pyi", "def signature(x: int) -> int: ...\n")
+	write("src/pkg/generated.py", "def skip(): return 0\n")
+
+	// A wrong root still selects entry.py and can silently pass the gate.
+	for _, tc := range []struct {
+		name, root, include, exclude string
+		wantLogic                    bool
+	}{
+		{"include", "../src", "pkg/*.py", "pkg/generated.py", true},
+		{"exclude", "../src", "**/*.py", "pkg/*.py", false},
+		{"infer without root", "", "src/pkg/*.py", "src/pkg/generated.py", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf("[analysis]\ninclude_patterns = [\"entry.py\", %q]\nexclude_patterns = [%q]\n", tc.include, tc.exclude)
+			if tc.root != "" {
+				cfg = fmt.Sprintf("project_root = %q\n", tc.root) + cfg
+			}
+			write("ci/audit.toml", cfg)
+			t.Run("analyze", func(t *testing.T) {
+				var output bytes.Buffer
+				cmd := NewAnalyzeCmd()
+				cmd.SetOut(&output)
+				cmd.SetErr(io.Discard)
+				cmd.SetArgs([]string{"--select", "complexity,deps", "--config", "ci/audit.toml", "--json", "-o", "-", "."})
+				require.NoError(t, cmd.Execute())
+				var report domain.AnalyzeResponse
+				require.NoError(t, json.Unmarshal(output.Bytes(), &report))
+				require.NotNil(t, report.Complexity)
+				require.NotNil(t, report.Complexity.Request)
+				require.NotNil(t, report.System)
+				require.NotNil(t, report.System.DependencyAnalysis)
+				paths := []string{filepath.Join("src", "entry.py")}
+				modules := []string{"entry"}
+				if tc.wantLogic {
+					paths = append(paths, filepath.Join("src", "pkg", "logic_test.py"))
+					modules = append(modules, "pkg.logic_test", "pkg.types")
+				}
+				require.ElementsMatch(t, paths, report.Complexity.Request.Paths)
+				require.ElementsMatch(t, modules, slices.Collect(maps.Keys(report.System.DependencyAnalysis.ModuleMetrics)))
+			})
+			t.Run("check", func(t *testing.T) {
+				var stderr bytes.Buffer
+				cmd := NewCheckCmd()
+				cmd.SetErr(&stderr)
+				cmd.SetOut(io.Discard)
+				cmd.SetArgs([]string{"--select", "complexity", "--max-complexity", "1", "--config", "ci/audit.toml", "."})
+				err := cmd.Execute()
+				if tc.wantLogic {
+					require.Error(t, err)
+					require.Contains(t, stderr.String(), "logic_test.py:1:1: run is too complex")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		})
 	}
 }
 

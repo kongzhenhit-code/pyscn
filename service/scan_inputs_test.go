@@ -49,6 +49,36 @@ func TestCollectPythonFilesWithInputs(t *testing.T) {
 	require.NotContains(t, string(raw), "private.py")
 }
 
+func TestResolveProjectReader(t *testing.T) {
+	root := t.TempDir()
+	file := createTestFile(t, root, "src/pkg/fees.py", "pass")
+	paths := []string{root}
+	reader := NewFileReader()
+	selected := domain.PythonFileSelection{IncludePatterns: []string{"pkg/*.py"}}
+	src := filepath.Join(root, "src")
+	bound, resolved := ResolveProjectReader(reader, paths, src)
+	require.Equal(t, src, resolved)
+	require.NotSame(t, reader, bound)
+	files, scope, err := CollectPythonFilesWithInputs(bound, paths, true, selected)
+	require.NoError(t, err)
+	require.Equal(t, []string{file}, files)
+	require.NotNil(t, scope.Inputs)
+	require.Equal(t, scanPathDigest("src"), scope.Inputs.Anchor)
+
+	// Reusing the original reader must neither leak the explicit root nor
+	// promote an unmarked directory to a known comparison anchor.
+	inferred, resolved := ResolveProjectReader(reader, paths, "")
+	require.Equal(t, root, resolved)
+	files, scope, err = CollectPythonFilesWithInputs(inferred, paths, true, selected)
+	require.NoError(t, err)
+	require.Empty(t, files)
+	require.Nil(t, scope.Inputs)
+
+	custom := &customInputReader{reader}
+	got, _ := ResolveProjectReader(custom, paths, src)
+	require.Same(t, custom, got)
+}
+
 func TestScanInputsOutermostEntry(t *testing.T) {
 	root := t.TempDir()
 	createTestFile(t, root, ".pyscn.toml", "project_root=\"src/pkg\"\n")
