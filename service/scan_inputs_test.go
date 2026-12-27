@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -234,4 +235,53 @@ func TestScanInputAliasUsesFirstSelectedPath(t *testing.T) {
 			require.Equal(t, want, files)
 		})
 	}
+}
+
+func TestDirectoryEntryPath(t *testing.T) {
+	root := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	require.Equal(t, root, directoryEntryPath(root))
+	for _, path := range []string{".", "..", "active", "../active", "redirect/../active"} {
+		require.Equal(t, filepath.FromSlash(path), directoryEntryPath(filepath.FromSlash(path+"/././/")))
+	}
+}
+
+func TestExplicitDirectoryLinkFingerprint(t *testing.T) {
+	root, target := t.TempDir(), t.TempDir()
+	t.Chdir(root)
+	createTestFile(t, root, "entry.py", "pass")
+	createTestFile(t, root, "dist/lib.py", "pass")
+	createTestFile(t, target, "inner/fee.py", "pass")
+	if err := os.Symlink(target, "active"); err != nil {
+		t.Skipf("cannot create directory links: %v", err)
+	}
+	require.NoError(t, os.Symlink("active", "build"))
+	require.NoError(t, os.Symlink("entry.py", "file.py"))
+	selection := domain.PythonFileSelection{}
+	scan := func(paths ...string) ScanScope {
+		t.Helper()
+		_, scope, err := CollectPythonFilesWithInputs(NewFileReader(), paths, true, selection)
+		require.NoError(t, err)
+		return scope
+	}
+	// Lock the link policy for empty rule lists on both v1 and v2 base digests.
+	const linked = "v2:cbd18caff0b9f395565ee5f56ea9af9d4619babd92244f5718618e644c4b62f8"
+	const linkedBuild = "v2:228bb8f37aaa9666fc61c5cf41c2d00804cc194c40e95037a05b66f24f50be2d"
+	// The policy is known even when the root has no project marker.
+	require.Nil(t, scan("active").Inputs)
+	require.Equal(t, linked, scan("active").Fingerprint)
+	createTestFile(t, root, "requirements.txt", "")
+	base := scan("entry.py", "active")
+	require.NotNil(t, base.Inputs)
+	for _, path := range []string{"active", "./active", "active/", "active///", "active/./", filepath.Join(root, "active")} {
+		scope := scan(path, "entry.py")
+		require.Equal(t, linked, scope.Fingerprint, path)
+		require.Equal(t, base.Inputs, scope.Inputs, path)
+	}
+	require.Equal(t, linked, scan("active", "active/", "entry.py").Fingerprint)
+	require.Equal(t, linkedBuild, scan("build").Fingerprint)
+	require.Equal(t, linkedBuild, scan("active", "dist").Fingerprint)
+	require.Equal(t, selection.Fingerprint(true), scan("dist").Fingerprint)
+	require.Equal(t, selection.Fingerprint(false), scan(".", "entry.py", "file.py", "active/inner").Fingerprint)
+	selection.ExcludePatterns = []string{"active/**"}
+	require.NotEqual(t, linked, scan("entry.py", "active").Fingerprint)
 }

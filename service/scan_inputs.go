@@ -72,6 +72,12 @@ func CollectPythonFilesWithInputs(reader domain.FileReader, paths []string, recu
 		return nil, ScanScope{}, err
 	}
 	scope := ScanScope{Fingerprint: selection.Fingerprint(inputs.explicitRoot), explicit: inputs.explicit}
+	// Older walkers could silently skip a directory link. Include the
+	// original versioned fingerprint to distinguish ordinary v2 build rules.
+	if inputs.directoryLink {
+		digest := sha256.Sum256([]byte("explicit-directory-link\x00" + scope.Fingerprint))
+		scope.Fingerprint = "v2:" + hex.EncodeToString(digest[:])
+	}
 	if inputs.unknown || len(inputs.directories)+len(inputs.files) == 0 {
 		return files, scope, nil
 	}
@@ -97,6 +103,7 @@ type scanInputCollector struct {
 	selected           map[string]string
 	unknown            bool
 	explicitRoot       bool
+	directoryLink      bool
 	explicit           []explicitInput
 }
 

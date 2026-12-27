@@ -61,8 +61,21 @@ func (f *FileReaderImpl) collectPythonFiles(paths []string, recursive bool, sele
 
 		selectedFile := false
 		if info.IsDir() {
-			// Process directory
-			dirFiles, err := f.collectFromDirectory(path, recursive, projectRoot, selection)
+			// Walk uses Lstat on its starting path. If Stat followed a
+			// directory link, walk its "." entry. A single trailing slash
+			// can still leave a chained link unresolved on macOS.
+			entry, err := os.Lstat(directoryEntryPath(path))
+			if err != nil {
+				return nil, domain.NewFileNotFoundError(path, err)
+			}
+			walkPath := path
+			if !entry.IsDir() {
+				if inputs != nil {
+					inputs.directoryLink = true
+				}
+				walkPath += string(filepath.Separator) + "." + string(filepath.Separator)
+			}
+			dirFiles, err := f.collectFromDirectory(walkPath, recursive, projectRoot, selection)
 			if err != nil {
 				return nil, err
 			}
@@ -89,6 +102,18 @@ func (f *FileReaderImpl) collectPythonFiles(paths []string, recursive bool, sele
 	}
 
 	return files, nil
+}
+
+// Lstat must see the final link for dir, dir/ and dir/. alike. Strip only
+// directory suffixes: cleaning the whole path could collapse ".." after a link.
+func directoryEntryPath(path string) string {
+	for {
+		dir, name := filepath.Split(path)
+		if (name != "" && name != ".") || len(dir) <= len(filepath.VolumeName(dir))+1 {
+			return path
+		}
+		path = dir[:len(dir)-1]
+	}
 }
 
 // ReadFile reads the content of a file
@@ -143,10 +168,15 @@ func (f *FileReaderImpl) collectFromDirectory(dirPath string, recursive bool, pr
 			return nil
 		}
 
+		// A root ending in "/." still has the alias's exclusion policy.
+		name := info.Name()
+		if path == dirPath && name == "." {
+			name = filepath.Base(filepath.Clean(path))
+		}
 		// Honor a named source root. Only enter a reserved descendant
 		// through rules with a literal path to that exact directory.
-		if info.IsDir() && f.shouldSkipDirectory(info.Name()) {
-			if !domain.IsOptInDirectory(info.Name()) {
+		if info.IsDir() && f.shouldSkipDirectory(name) {
+			if !domain.IsOptInDirectory(name) {
 				return filepath.SkipDir
 			}
 			if path != dirPath {

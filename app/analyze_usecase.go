@@ -31,6 +31,7 @@ type AnalyzeUseCaseConfig struct {
 	SkipCommunitiesExplicit bool
 
 	MinComplexity   int
+	ReportUnchanged *bool // nil inherits the project's complexity presentation filter
 	MinSeverity     domain.DeadCodeSeverity
 	CloneSimilarity float64
 	CloneGroupMode  string
@@ -874,7 +875,7 @@ func (uc *AnalyzeUseCase) buildComplexityTaskRequest(config AnalyzeUseCaseConfig
 		FunctionSLOCCriticalThreshold: slocCriticalThreshold,
 
 		Enabled:         domain.BoolPtr(executionCfg.ComplexityEnabled),
-		ReportUnchanged: domain.BoolPtr(executionCfg.ComplexityReportUnchanged),
+		ReportUnchanged: domain.BoolPtr(domain.BoolValue(config.ReportUnchanged, executionCfg.ComplexityReportUnchanged)),
 		ConfigPath:      config.ConfigFile,
 	}
 }
