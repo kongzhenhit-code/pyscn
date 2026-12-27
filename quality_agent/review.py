@@ -60,12 +60,15 @@ class ReportError(ValueError):
     """The input is not a complete pyscn complexity report."""
 
 
+COUNT_FIELDS = ("total_functions", "functions_parsed")
+
+
 def check_coverage(summary, path, row_count):
     if not isinstance(summary, dict):
         raise ReportError(f"{path} 必须是对象")
     if summary.get("skipped_files"):
         raise ReportError("分析未完成，请检查 pyscn 报告中跳过的文件")
-    for key in ("total_functions", "functions_parsed"):
+    for key in COUNT_FIELDS:
         if key not in summary:
             continue
         count = summary[key]
@@ -116,7 +119,15 @@ def parse_report(raw):
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
-    return FunctionReport(index_functions(functions), comparison_settings(data["complexity"]))
+    settings = comparison_settings(data["complexity"])
+    # function_rows has already validated *every* supplied total against
+    # the raw rows. Zero is evidence too, even if no functions remain.
+    counted = any(
+        key in section.get("summary", {})
+        for section in (data, data["complexity"])
+        for key in COUNT_FIELDS
+    )
+    return FunctionReport(index_functions(functions), settings, counted=counted)
 
 
 RISK_THRESHOLDS = (
@@ -189,9 +200,19 @@ def comparison_settings(section):
 
 
 class FunctionReport(dict):
-    def __init__(self, functions, settings):
+    def __init__(self, functions, settings, *, counted=False):
         super().__init__(functions)
         self.settings = settings
+        self.counted = counted
+
+
+def require_counts(current, baseline):
+    for side, report in (("基线", baseline), ("当前", current)):
+        if report is not None and not report.counted:
+            raise ReportError(
+                f"{side}报告没有 total_functions 或 functions_parsed 汇总计数，"
+                "无法核对函数明细条数。请用 pyscn analyze 重新生成并保留汇总"
+            )
 
 
 def _digest(value):
@@ -507,6 +528,20 @@ def scan(directory):
     return raw
 
 
+def emit_review(args, current, baseline, ranked, gate):
+    if args.json:
+        result = machine_review(current, baseline is not None, ranked, args.top, gate)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(markdown(current, baseline, ranked, args.top))
+        if gate is not None:
+            verdict = "通过" if gate["passed"] else "未通过"
+            print(
+                f"\n质量检查{verdict}。达到 {args.fail_on} 风险阈值的建议共 {gate['matched']} 项。"
+            )
+    return 1 if gate and not gate["passed"] else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="按重构优先级评审 Python 函数复杂度")
     source = parser.add_mutually_exclusive_group(required=True)
@@ -523,6 +558,9 @@ def main(argv=None):
     parser.add_argument("--top", type=int, default=5, help="最多展示几条建议，默认 5")
     parser.add_argument("--json", action="store_true", help="输出适合自动化处理的评审 JSON")
     parser.add_argument(
+        "--require-counts", action="store_true", help="要求每份报告提供用于核对明细条数的汇总计数"
+    )
+    parser.add_argument(
         "--fail-on", choices=("medium", "high"), help="有建议达到该风险等级时退出码为 1"
     )
     args = parser.parse_args(argv)
@@ -534,19 +572,11 @@ def main(argv=None):
         baseline = parse_report(args.baseline.read_bytes()) if args.baseline else None
         raw = args.report.read_bytes() if args.report else scan(args.directory)
         current = parse_report(raw)
+        if args.require_counts:
+            require_counts(current, baseline)
         ranked = rank_changes(current, baseline, args.rename)
         gate = gate_result(ranked, args.fail_on)
-        if args.json:
-            result = machine_review(current, baseline is not None, ranked, args.top, gate)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-        else:
-            print(markdown(current, baseline, ranked, args.top))
-            if gate is not None:
-                verdict = "通过" if gate["passed"] else "未通过"
-                print(
-                    f"\n质量检查{verdict}。达到 {args.fail_on} 风险阈值的建议共 {gate['matched']} 项。"
-                )
-        return 1 if gate and not gate["passed"] else 0
+        return emit_review(args, current, baseline, ranked, gate)
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 
