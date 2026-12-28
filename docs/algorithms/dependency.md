@@ -96,6 +96,11 @@ flowchart TD
 
 #### Absolute Imports
 
+Each module in a comma-separated import is resolved independently. For example,
+`import billing as bill, inventory` adds the same dependencies as two separate
+imports. The alias `bill` refers to `billing`, and `inventory` still participates
+in cycle detection. Run `pyscn check --select deps .` to check for import cycles.
+
 For `import foo.bar` or `from foo.bar import Baz`, the analyzer searches in priority order:
 
 1. **Current file directory** -- check for `foo/bar.py` or `foo/bar/__init__.py`
