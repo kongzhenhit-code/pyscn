@@ -144,6 +144,20 @@ When another module does `from mypackage import ClassA`, a naive analysis would 
 4. Caching results per package to avoid repeated parsing
 5. Resolving each imported name independently -- different names may come from different source modules
 
+#### Explicit lazy imports (partial Python 3.15 support)
+
+Run `pyscn analyze --select deps .` to include dependencies declared with
+`lazy import reports as reports_api` or `lazy from .reports import render`.
+They count toward coupling. A dependency reached only through deferred imports
+is excluded from load-time cycles. An ordinary module-level import of the same
+dependency restores the load-time edge in either order.
+
+The parser accepts an explicit `lazy` prefix only when the bundled grammar
+recognizes the following import. It reports a syntax diagnostic for some valid
+forms, including `lazy from . import (a, b)`. The equivalent single-line
+`lazy from . import a, b` is recognized. A plain identifier named `lazy` and
+examples in comments or strings do not mark imports as deferred.
+
 #### TYPE_CHECKING Exclusion
 
 Imports guarded by `if TYPE_CHECKING:` blocks are excluded from dependency edges. These imports exist only for static type checkers and do not create runtime dependencies, so including them would produce false circular dependency reports. The analyzer walks up the AST parent chain to detect this pattern, handling both `TYPE_CHECKING` and `typing.TYPE_CHECKING` forms.
@@ -156,7 +170,7 @@ When an `__init__.py` file imports from its own submodules (a standard Python re
 
 ### Tarjan's Strongly Connected Components
 
-Circular dependency detection uses **Tarjan's algorithm** from `polyscan/core/graph` to find all strongly connected components (SCCs) in the dependency graph. An SCC with more than one node represents a circular dependency. pyscn supplies a load-time graph view that excludes lazy function-body imports, then enriches each core SCC with Python-specific dependency chains, severity, and descriptions.
+Circular dependency detection uses **Tarjan's algorithm** from `polyscan/core/graph` to find all strongly connected components (SCCs) in the dependency graph. An SCC with more than one node represents a circular dependency. pyscn supplies a load-time graph view that excludes deferred imports, then enriches each core SCC with Python-specific dependency chains, severity, and descriptions.
 
 The algorithm runs in O(V + E) time where V is the number of modules and E is the number of edges.
 

@@ -1,0 +1,194 @@
+package parser
+
+import (
+	"regexp"
+	"strings"
+
+	sitter "github.com/smacker/go-tree-sitter"
+)
+
+// The pinned grammar produces an ERROR containing just the soft keyword
+// before an otherwise ordinary import. Only accept this exact recovery shape.
+// An escaped newline may separate the tokens, a logical newline may not.
+var lazyImportGap = regexp.MustCompile("^(?:[ \\t\\f]|\\\\\\r?\\n)+$")
+
+func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
+	if prefix.Content(source) != "lazy" || prefix.ChildCount() != 1 || prefix.Child(0).Type() != "identifier" {
+		return false
+	}
+	stmt := prefix.NextSibling()
+	for stmt != nil && stmt.Type() == "line_continuation" {
+		stmt = stmt.NextSibling()
+	}
+	// At the start of a suite the recovery node precedes the block itself.
+	if stmt != nil && stmt.Type() == "block" {
+		stmt = stmt.Child(0)
+	}
+	if stmt == nil || (stmt.Type() != "import_statement" && stmt.Type() != "import_from_statement") || stmt.HasError() {
+		return false
+	}
+	if !lazyImportGap.Match(source[prefix.EndByte():stmt.StartByte()]) {
+		return false
+	}
+	if !validLazyPlacement(prefix, source) || !validLazyEnd(stmt) {
+		return false
+	}
+	for scope := stmt.Parent(); scope != nil; scope = scope.Parent() {
+		switch scope.Type() {
+		case "function_definition", "class_definition", "try_statement":
+			return false
+		}
+	}
+	return validLazyTargets(stmt, source)
+}
+
+// In a block the parser may put the first lazy prefix outside the
+// block itself. Subsequent statements must align with that prefix.
+func validLazyPlacement(prefix *sitter.Node, source []byte) bool {
+	prev := beforeImport(prefix)
+	if prev != nil && prev.Type() == ";" && (prev.EndPoint().Row == prefix.StartPoint().Row || lazyImportGap.Match(source[prev.EndByte():prefix.StartByte()])) {
+		return true
+	}
+	parent := prefix.Parent()
+	if parent.Type() != "module" && parent.Type() != "block" {
+		return true
+	}
+	for prev != nil && prev.Type() == "comment" {
+		prev = prev.PrevSibling()
+	}
+	if prev != nil && prev.NamedChildCount() > 0 {
+		last := prev.NamedChild(int(prev.NamedChildCount()) - 1)
+		if last.Type() == "block" && last.NamedChildCount() == 0 {
+			return false
+		}
+	}
+	return prefix.StartPoint().Column == suiteColumn(parent)
+}
+
+// A missing newline may be invisible to Child(). Require a separator or
+// a new logical line at the same indentation as this suite.
+func validLazyEnd(stmt *sitter.Node) bool {
+	next := stmt.NextSibling()
+	line := stmt.EndPoint().Row
+	for next != nil && next.Type() == "line_continuation" {
+		line = next.EndPoint().Row
+		next = next.NextSibling()
+	}
+	if next == nil || next.Type() == ";" {
+		return true
+	}
+	if next.Type() != "comment" && next.StartPoint().Row == line {
+		return false
+	}
+	for next != nil && next.Type() == "comment" {
+		next = next.NextSibling()
+	}
+	return next == nil || next.StartPoint().Column == suiteColumn(stmt.Parent())
+}
+
+func suiteColumn(parent *sitter.Node) uint32 {
+	if parent.Type() == "module" {
+		return 0
+	}
+	start := parent.StartPoint()
+	if before := beforeImport(parent); before != nil && before.IsError() {
+		start = before.StartPoint()
+	}
+	return start.Column
+}
+
+func beforeImport(node *sitter.Node) *sitter.Node {
+	prev := node.PrevSibling()
+	for prev != nil && prev.Type() == "line_continuation" {
+		prev = prev.PrevSibling()
+	}
+	return prev
+}
+
+func validLazyTargets(stmt *sitter.Node, source []byte) bool {
+	if stmt.Child(int(stmt.ChildCount())-1).Type() == "," || firstChildOfType(stmt, "wildcard_import") != nil {
+		return false
+	}
+	for i := 0; i < int(stmt.ChildCount()); i++ {
+		child := stmt.Child(i)
+		if !validImportNames(child, source) {
+			return false
+		}
+		if stmt.FieldNameForChild(i) != "name" || child.Type() == "line_continuation" || child.Type() == "comment" {
+			continue
+		}
+		name, bound := child, child.NamedChild(0)
+		if child.Type() == "aliased_import" {
+			name = child.ChildByFieldName("name")
+			bound = child.ChildByFieldName("alias")
+		}
+		if name == nil || bound == nil || bound.Content(source) == "__debug__" {
+			return false
+		}
+		if stmt.Type() == "import_from_statement" && firstChildOfType(name, ".") != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// The grammar treats reserved words as identifiers in dotted names.
+func validImportNames(n *sitter.Node, source []byte) bool {
+	if n.Type() == "identifier" {
+		switch n.Content(source) {
+		case "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+			"class", "continue", "def", "del", "elif", "else", "except", "finally",
+			"for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+			"not", "or", "pass", "raise", "return", "try", "while", "with", "yield":
+			return false
+		}
+	}
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		if !validImportNames(n.NamedChild(i), source) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckSyntax already validated any adjacent recovery node. Preserve the
+// keyword's byte column and line without moving the import's targets.
+func (b *ASTBuilder) newImport(stmt *sitter.Node, kind NodeType) *Node {
+	node := NewNode(kind)
+	node.Location = b.getLocation(stmt)
+	prev := beforeImport(stmt)
+	if prev == nil && stmt.Parent().Type() == "block" {
+		prev = beforeImport(stmt.Parent())
+	}
+	if prev != nil && prev.IsError() && prev.Content(b.source) == "lazy" {
+		node.IsLazy = true
+		node.Location.StartLine = int(prev.StartPoint().Row) + 1
+		node.Location.StartCol = int(prev.StartPoint().Column)
+	}
+	return node
+}
+
+// A dotted_name spans the original separators as well as its identifiers.
+// Ignore whitespace and explicit continuations for dependency resolution.
+func normalizeLazyNames(node *Node) *Node {
+	if !node.IsLazy {
+		return node
+	}
+	compact := func(name string) string {
+		return strings.Map(func(r rune) rune {
+			switch r {
+			case ' ', '\t', '\f', '\n', '\r', '\\':
+				return -1
+			}
+			return r
+		}, name)
+	}
+	node.Module = compact(node.Module)
+	for i, name := range node.Names {
+		node.Names[i] = compact(name)
+	}
+	for _, alias := range node.Children {
+		alias.Name = compact(alias.Name)
+	}
+	return node
+}

@@ -22,6 +22,11 @@ import (
 // tsNode, or an empty string when the node is accepted.
 func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 	switch tsNode.Type() {
+	case "import_statement", "import_from_statement":
+		// The grammar can insert a hidden missing newline immediately before an import.
+		if prev := tsNode.PrevSibling(); prev != nil && prev.EndPoint().Row == tsNode.StartPoint().Row && !prev.IsError() && prev.Type() != ";" && prev.Type() != "line_continuation" {
+			return "an import without a statement separator"
+		}
 	case "print_statement":
 		// `print >>f, x` is the Python 2 redirect form, but Python 3 still
 		// parses it as `print >> f` followed by a tuple, so it stays valid.
@@ -126,7 +131,11 @@ func isLegacyOctal(text string) bool {
 // header still reads as expressions separated by commas.
 func isBracketlessExceptListError(errNode *sitter.Node) bool {
 	parent := errNode.Parent()
-	return parent != nil && parent.Type() == "except_clause" && invalidExceptHeader(parent) == ""
+	if parent == nil || parent.Type() != "except_clause" {
+		return false
+	}
+	colon := firstChildOfType(parent, ":")
+	return colon != nil && errNode.EndByte() <= colon.StartByte() && invalidExceptHeader(parent) == ""
 }
 
 // invalidExceptHeader reports why the header of the except_clause is not a

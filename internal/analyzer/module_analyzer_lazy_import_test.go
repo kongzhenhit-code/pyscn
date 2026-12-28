@@ -248,3 +248,24 @@ class B:
 		t.Errorf("expected a load-time cycle because both modules import each other at module level")
 	}
 }
+
+func TestExplicitLazyImportFacts(t *testing.T) {
+	src := []byte("lazy import a as alias\nlazy from .b import build as make\nif TYPE_CHECKING:\n    lazy import c\nif __name__ == '__main__':\n    import d\nimport e\n")
+	result, err := parser.New().Parse(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Tree.Close()
+	imports := (&ModuleAnalyzer{}).collectModuleFacts(result.AST).imports
+	if len(imports) != 5 {
+		t.Fatalf("got %d imports", len(imports))
+	}
+	for i, imp := range imports {
+		if imp.IsLazy != (i != 4) || imp.IsTypeChecking != (i == 2) {
+			t.Errorf("incorrect flags: %+v", imp)
+		}
+	}
+	if imports[0].Alias != "alias" || imports[0].Line != 1 || imports[1].Line != 2 || imports[1].Level != 1 || imports[1].Statement != "b" || imports[1].ImportedNames[0] != "build" {
+		t.Fatalf("lost import metadata: %+v %+v", imports[0], imports[1])
+	}
+}

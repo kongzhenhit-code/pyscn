@@ -109,9 +109,19 @@ func (p *Parser) FindNodes(node *sitter.Node, nodeType string) []*sitter.Node {
 // nodes tree-sitter reports, it also rejects legacy constructs that the grammar
 // still accepts but no Python 3 release compiles (see python3_syntax.go).
 func (p *Parser) CheckSyntax(node *sitter.Node, source []byte) error {
+	seenLazy := false
 	return p.WalkTree(node, func(n *sitter.Node) error {
-		if n.IsMissing() || (n.IsError() && !isBracketlessExceptListError(n)) {
+		if n.IsMissing() {
 			return fmt.Errorf("syntax errors found in source code")
+		}
+		if n.IsError() && !isBracketlessExceptListError(n) {
+			if !isLazyImportPrefix(n, source) {
+				return fmt.Errorf("syntax errors found in source code")
+			}
+			seenLazy = true
+		}
+		if seenLazy && n.Type() == "future_import_statement" {
+			return fmt.Errorf("future import after a lazy import")
 		}
 		if reason := invalidInPython3(n, source); reason != "" {
 			return fmt.Errorf("line %d: %s is not valid Python 3", int(n.StartPoint().Row)+1, reason)
