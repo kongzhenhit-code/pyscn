@@ -59,6 +59,28 @@ func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 		}
 	case "integer":
 		return invalidPython3Integer(tsNode.Content(source))
+	case "string_start":
+		// An f-string without replacement fields is still an expression.
+		if strings.ContainsAny(tsNode.Content(source), "fF") {
+			return invalidFStringContext(tsNode.Parent())
+		}
+	}
+	return ""
+}
+
+// Only follow wrappers that preserve a pattern or deletion target. In
+// del items[f"{key}"], the target is the subscript, not the f-string.
+func invalidFStringContext(literal *sitter.Node) string {
+	for parent := literal.Parent(); parent != nil; parent = parent.Parent() {
+		switch parent.Type() {
+		case "case_pattern", "dict_pattern", "keyword_pattern", "union_pattern":
+			return "an f-string used as a match pattern"
+		case "delete_statement":
+			return "an f-string used as a deletion target"
+		case "concatenated_string", "parenthesized_expression", "expression_list", "list", "tuple":
+			continue
+		}
+		break
 	}
 	return ""
 }

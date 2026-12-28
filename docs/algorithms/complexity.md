@@ -176,6 +176,8 @@ The `exceptionStack` tracks nesting so that `raise`, `break`, `continue`, and `r
 
 Each `case` clause creates a separate block connected from the match evaluation block via `EdgeCondTrue`. A fallback `EdgeCondFalse` connects to the merge block for the no-match scenario.
 
+Python permits f-strings in the match subject and in guards. To compare a dynamic value, write `case key if key == f"item-{n}":`. The parser rejects `case f"item-{n}":` and even `case f"fixed":` because a [literal pattern](https://docs.python.org/3/reference/compound_stmts.html#literal-patterns) cannot be an f-string. Likewise, `del items[f"item-{n}"]` can delete a dictionary entry, while `del f"item-{n}"` is a syntax error.
+
 #### Nested Functions and Executable Class Suites
 
 When the builder encounters a nested function or class definition, it creates a separate `CFGBuilder` instance and builds an independent CFG for that execution scope. The outer CFG retains the definition statement because function defaults, decorators, class decorators, bases, and class-name binding execute there. Function bodies and executable class-suite statements belong only to their respective child CFGs.
