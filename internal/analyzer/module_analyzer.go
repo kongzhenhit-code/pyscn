@@ -583,38 +583,22 @@ func (ma *ModuleAnalyzer) importsFromNode(node *parser.Node) []*ImportInfo {
 
 	switch node.Type {
 	case parser.NodeImport:
-		var imports []*ImportInfo
-		if len(node.Children) > 0 {
-			for _, child := range node.Children {
-				if child.Type != parser.NodeAlias {
-					continue
-				}
-				imp := &ImportInfo{
-					Statement:      fmt.Sprintf("import %s", child.Name),
-					ImportedNames:  []string{child.Name},
-					IsRelative:     false,
-					Line:           node.Location.StartLine,
-					IsTypeChecking: isTypeChecking,
-					IsLazy:         isLazy,
-				}
-				if alias, ok := child.Value.(string); ok {
-					imp.Alias = alias
-				}
-				imports = append(imports, imp)
-			}
-			return imports
-		}
-
-		imports = make([]*ImportInfo, 0, len(node.Names))
-		for _, name := range node.Names {
-			imports = append(imports, &ImportInfo{
+		// Names contains every target. Only aliased targets have child nodes.
+		imports := make([]*ImportInfo, len(node.Names))
+		for i, name := range node.Names {
+			imports[i] = &ImportInfo{
 				Statement:      fmt.Sprintf("import %s", name),
 				ImportedNames:  []string{name},
-				IsRelative:     false,
 				Line:           node.Location.StartLine,
 				IsTypeChecking: isTypeChecking,
 				IsLazy:         isLazy,
-			})
+			}
+		}
+		// Match by occurrence because a name can repeat (import b, b as bee).
+		for _, alias := range node.Children {
+			if alias.Type == parser.NodeAlias && alias.ImportPos > 0 && alias.ImportPos <= len(imports) {
+				imports[alias.ImportPos-1].Alias, _ = alias.Value.(string)
+			}
 		}
 		return imports
 

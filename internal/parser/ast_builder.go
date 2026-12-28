@@ -673,6 +673,7 @@ func (b *ASTBuilder) buildImportStatement(tsNode *sitter.Node) *Node {
 			} else if child.Type() == "aliased_import" {
 				// Import with alias
 				if alias := b.buildAlias(child); alias != nil {
+					alias.ImportPos = len(node.Names) + 1
 					node.AddChild(alias)
 					// Also add the original name to Names
 					if nameChild := b.getChildByFieldName(child, "name"); nameChild != nil {
