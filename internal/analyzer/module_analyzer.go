@@ -477,23 +477,35 @@ func ancestorDirsWithin(file, root string) []string {
 	}
 }
 
+// A plain import keeps its module in ImportedNames for reporting. Only a
+// from-import selects members (including possible submodules or re-exports).
+// importsFromNode writes "import <path>" for plain imports and the module
+// path alone for from-imports, regardless of aliases or source spacing.
+func (imp *ImportInfo) memberNames() []string {
+	if strings.HasPrefix(imp.Statement, "import ") {
+		return nil
+	}
+	return imp.ImportedNames
+}
+
 func (ma *ModuleAnalyzer) dependencyEdgeType(imp *ImportInfo) DependencyEdgeType {
 	if imp.IsRelative {
 		return DependencyEdgeRelative
 	}
-	if len(imp.ImportedNames) > 0 {
+	if len(imp.memberNames()) > 0 {
 		return DependencyEdgeFromImport
 	}
 	return DependencyEdgeImport
 }
 
 func (ma *ModuleAnalyzer) importDependencyTargets(graph *DependencyGraph, imp *ImportInfo, targetModule string) []string {
-	if len(imp.ImportedNames) == 0 {
+	members := imp.memberNames()
+	if len(members) == 0 {
 		return []string{targetModule}
 	}
 
-	targets := make(map[string]bool, len(imp.ImportedNames))
-	for _, importedName := range imp.ImportedNames {
+	targets := make(map[string]bool, len(members))
+	for _, importedName := range members {
 		if importedName == "*" {
 			targets[targetModule] = true
 			continue
@@ -686,7 +698,7 @@ func (ma *ModuleAnalyzer) resolveAbsoluteImportFromGraph(graph *DependencyGraph,
 	if graph.GetModule(moduleName) != nil {
 		return moduleName
 	}
-	for _, importedName := range imp.ImportedNames {
+	for _, importedName := range imp.memberNames() {
 		if importedName == "" || importedName == "*" {
 			continue
 		}

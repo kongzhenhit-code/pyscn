@@ -117,6 +117,11 @@ For `import foo.bar` or `from foo.bar import Baz`, the analyzer searches in prio
 
 Results are cached in `resolvedModules` to avoid repeated filesystem lookups.
 
+A plain import points to the named module or package. For example, if both
+`billing/__init__.py` and `billing/billing.py` exist, `import billing as pay`
+points to the package. Only an explicit request such as `import billing.billing`
+or `from billing import billing` selects the child in this example.
+
 #### Relative Imports
 
 For `from .models import User` or `from ..utils import helper`:
