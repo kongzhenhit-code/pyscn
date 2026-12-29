@@ -208,3 +208,42 @@ from sklearn.model_selection import train_test_split as tts`
 		}
 	}
 }
+
+func TestDottedImportLayout(t *testing.T) {
+	src := "import billing . tax, 店舗.\\\r\n 商品 as item\n" +
+		"from billing\t.\ttax import rate\n" +
+		"from . . billing \\\n . tax import rate as r\n" +
+		"from .\\\n. import helper\n"
+	result, err := New().Parse(t.Context(), []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Tree.Close()
+	body := result.AST.Body
+	if len(body) != 4 {
+		t.Fatalf("expected four statements, got %d", len(body))
+	}
+	imp := body[0]
+	if len(imp.Names) != 2 || imp.Names[0] != "billing.tax" || imp.Names[1] != "店舗.商品" {
+		t.Errorf("plain imports: %q", imp.Names)
+	}
+	if len(imp.Children) != 1 {
+		t.Fatalf("expected one alias, got %d", len(imp.Children))
+	}
+	alias := imp.Children[0]
+	if alias.Name != "店舗.商品" || alias.Value != "item" || alias.ImportPos != 2 ||
+		alias.Location.StartCol != len("import billing . tax, ") || alias.Location.EndLine != 2 {
+		t.Errorf("alias lost its name or source position: %+v", alias)
+	}
+	for i, want := range []struct {
+		module string
+		level  int
+		name   string
+	}{{"billing.tax", 0, "rate"}, {"billing.tax", 2, "rate"}, {"", 2, "helper"}} {
+		got := body[i+1]
+		if got.Module != want.module || got.Level != want.level || len(got.Names) != 1 || got.Names[0] != want.name {
+			t.Errorf("line %d: got module %q level %d names %q, want %+v",
+				got.Location.StartLine, got.Module, got.Level, got.Names, want)
+		}
+	}
+}
