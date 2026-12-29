@@ -101,6 +101,11 @@ Each module in a comma-separated import is resolved independently. For example,
 imports. The alias `bill` refers to `billing`, and `inventory` still participates
 in cycle detection. Run `pyscn check --select deps .` to check for import cycles.
 
+Python allows whitespace and explicit line continuations around module dots.
+For example, `import billing . tax as tax` resolves to `billing.tax`.
+`from . . billing import tax` uses two relative levels. The dependency
+graph keeps the source locations of the original statements.
+
 For `import foo.bar` or `from foo.bar import Baz`, the analyzer searches in priority order:
 
 1. **Current file directory** -- check for `foo/bar.py` or `foo/bar/__init__.py`

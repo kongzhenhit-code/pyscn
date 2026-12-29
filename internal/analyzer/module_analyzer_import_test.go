@@ -962,3 +962,31 @@ func TestModuleAnalyzerMixedImportCycle(t *testing.T) {
 		})
 	}
 }
+
+func TestModuleAnalyzerSpacedImportCycle(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "billing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]string{
+		"checkout.py":         "import billing . tax as tax\n",
+		"billing/__init__.py": "",
+		"billing/tax.py":      "import checkout\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := analyzer.AnalyzeProject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !graph.Nodes["checkout"].Dependencies["billing.tax"] ||
+		!NewCircularDependencyDetector(graph).DetectCircularDependencies().HasCircularDependencies {
+		t.Fatal("expected checkout -> billing.tax -> checkout")
+	}
+}
