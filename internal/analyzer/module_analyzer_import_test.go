@@ -990,3 +990,54 @@ func TestModuleAnalyzerSpacedImportCycle(t *testing.T) {
 		t.Fatal("expected checkout -> billing.tax -> checkout")
 	}
 }
+
+func TestModuleAnalyzerSameNamedChild(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, target string
+		kind                 DependencyEdgeType
+		cycle                bool
+	}{
+		{"package", "import billing", "billing", DependencyEdgeImport, false},
+		{"alias", "import billing as pay", "billing", DependencyEdgeImport, false},
+		{"local", "def pay():\n    import billing", "billing", DependencyEdgeImport, false},
+		{"child", "import billing.billing", "billing.billing", DependencyEdgeImport, true},
+		{"from", "from billing import billing as pay", "billing.billing", DependencyEdgeFromImport, true},
+		{"attribute", "from billing import rate", "billing", DependencyEdgeFromImport, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "billing"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, source := range map[string]string{
+				"checkout.py":         tc.source + "\n",
+				"billing/__init__.py": "rate = 1\n",
+				"billing/billing.py":  "import checkout\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeProject()
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := graph.Nodes["checkout"].Dependencies
+			if len(deps) != 1 || !deps[tc.target] {
+				t.Errorf("want only %s, got %v", tc.target, deps)
+			}
+			for _, edge := range graph.Edges {
+				if edge.From == "checkout" && edge.EdgeType != tc.kind {
+					t.Errorf("want edge kind %s, got %s", tc.kind, edge.EdgeType)
+				}
+			}
+			if got := NewCircularDependencyDetector(graph).DetectCircularDependencies().HasCircularDependencies; got != tc.cycle {
+				t.Errorf("want cycle=%v, got %v", tc.cycle, got)
+			}
+		})
+	}
+}
