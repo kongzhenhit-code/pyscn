@@ -115,7 +115,7 @@ func (p *Parser) CheckSyntax(node *sitter.Node, source []byte) error {
 			return fmt.Errorf("syntax errors found in source code")
 		}
 		if n.IsError() && !isBracketlessExceptListError(n) {
-			if !isLazyImportPrefix(n, source) {
+			if !isLazyImportPrefix(n, source) && !isLazyRelativeCallError(n, source) {
 				return fmt.Errorf("syntax errors found in source code")
 			}
 			seenLazy = true

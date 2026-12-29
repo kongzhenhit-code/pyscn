@@ -106,6 +106,11 @@ func (b *ASTBuilder) buildNode(tsNode *sitter.Node) *Node {
 	case "nonlocal_statement":
 		return b.buildNonlocalStatement(tsNode)
 	case "expression_statement":
+		if tsNode.HasError() {
+			if imp := b.lazyRelativeCall(tsNode); imp != nil {
+				return imp
+			}
+		}
 		return b.buildExpressionStatement(tsNode)
 	case "assignment":
 		return b.buildAssignment(tsNode)

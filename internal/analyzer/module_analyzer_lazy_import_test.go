@@ -250,15 +250,20 @@ class B:
 }
 
 func TestExplicitLazyImportFacts(t *testing.T) {
-	src := []byte("lazy import a as alias\nlazy from .b import build as make\nif TYPE_CHECKING:\n    lazy import c\nif __name__ == '__main__':\n    import d\nimport e\n")
+	src := []byte("lazy import a as alias\nlazy from .b import build as make\nif TYPE_CHECKING:\n    lazy import c\nif __name__ == '__main__':\n    import d\nimport e\nlazy from . import (foo as bar, baz)\n")
 	result, err := parser.New().Parse(context.Background(), src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer result.Tree.Close()
 	imports := (&ModuleAnalyzer{}).collectModuleFacts(result.AST).imports
-	if len(imports) != 5 {
+	if len(imports) != 6 {
 		t.Fatalf("got %d imports", len(imports))
+	}
+	last := imports[5]
+	if !last.IsRelative || last.Level != 1 || last.Line != 8 || len(last.ImportedNames) != 2 ||
+		last.ImportedNames[0] != "foo" || last.ImportedNames[1] != "baz" {
+		t.Fatalf("lost relative import metadata: %+v", last)
 	}
 	for i, imp := range imports {
 		if imp.IsLazy != (i != 4) || imp.IsTypeChecking != (i == 2) {

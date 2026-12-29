@@ -23,10 +23,7 @@ import (
 func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 	switch tsNode.Type() {
 	case "import_statement", "import_from_statement":
-		// The grammar can insert a hidden missing newline immediately before an import.
-		if prev := tsNode.PrevSibling(); prev != nil && prev.EndPoint().Row == tsNode.StartPoint().Row && !prev.IsError() && prev.Type() != ";" && prev.Type() != "line_continuation" {
-			return "an import without a statement separator"
-		}
+		return invalidImportStart(tsNode, source)
 	case "print_statement":
 		// `print >>f, x` is the Python 2 redirect form, but Python 3 still
 		// parses it as `print >> f` followed by a tuple, so it stays valid.
@@ -220,4 +217,26 @@ func firstChildOfType(tsNode *sitter.Node, childType string) *sitter.Node {
 		}
 	}
 	return nil
+}
+
+// The grammar can insert a hidden missing newline before an import.
+// A backslash followed by a physical newline continues the same statement.
+func invalidImportStart(stmt *sitter.Node, source []byte) string {
+	prev := beforeImport(stmt)
+	if prev == nil || prev.IsError() || prev.Type() == ";" {
+		return ""
+	}
+	continued := stmt.PrevSibling().Type() == "line_continuation"
+	if prev.EndPoint().Row == stmt.StartPoint().Row || (continued && lazyImportGap.Match(source[prev.EndByte():stmt.StartByte()])) {
+		return "an import without a statement separator"
+	}
+	// A top-level import on a fresh logical line cannot be indented.
+	// Continuations and form feeds have their own indentation rules.
+	if col := stmt.StartPoint().Column; col > 0 && stmt.Parent().Type() == "module" && !continued {
+		start := stmt.StartByte()
+		if strings.Trim(string(source[start-col:start]), " \t") == "" {
+			return "an unexpectedly indented module import"
+		}
+	}
+	return ""
 }

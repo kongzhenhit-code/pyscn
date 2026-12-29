@@ -7,10 +7,14 @@ import (
 	sitter "github.com/smacker/go-tree-sitter"
 )
 
+const lazySpace = `(?:[ \t\f]|\\\r?\n)`
+
+var lazyRelativeHead = regexp.MustCompile("^lazy" + lazySpace + "+from" + lazySpace + "*\\." + lazySpace + "*import" + lazySpace + "*$")
+
 // The pinned grammar produces an ERROR containing just the soft keyword
 // before an otherwise ordinary import. Only accept this exact recovery shape.
 // An escaped newline may separate the tokens, a logical newline may not.
-var lazyImportGap = regexp.MustCompile("^(?:[ \\t\\f]|\\\\\\r?\\n)+$")
+var lazyImportGap = regexp.MustCompile("^" + lazySpace + "+$")
 
 func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
 	if prefix.Content(source) != "lazy" || prefix.ChildCount() != 1 || prefix.Child(0).Type() != "identifier" {
@@ -30,6 +34,10 @@ func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
 	if !lazyImportGap.Match(source[prefix.EndByte():stmt.StartByte()]) {
 		return false
 	}
+	return validLazyContext(prefix, stmt, source) && validLazyTargets(stmt, source)
+}
+
+func validLazyContext(prefix, stmt *sitter.Node, source []byte) bool {
 	if !validLazyPlacement(prefix, source) || !validLazyEnd(stmt) {
 		return false
 	}
@@ -39,7 +47,7 @@ func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
 			return false
 		}
 	}
-	return validLazyTargets(stmt, source)
+	return true
 }
 
 // In a block the parser may put the first lazy prefix outside the
@@ -189,6 +197,74 @@ func normalizeLazyNames(node *Node) *Node {
 	}
 	for _, alias := range node.Children {
 		alias.Name = compact(alias.Name)
+	}
+	return node
+}
+
+// At the end of a suite the pinned grammar can recover "lazy from . import
+// (name)" as a call, with the single error "from" inside its attribute.
+// Only that error can be ignored. The entire statement must be an import.
+func isLazyRelativeCallError(n *sitter.Node, source []byte) bool {
+	if n.Content(source) != "from" || n.ChildCount() != 1 || n.Child(0).Type() != "identifier" {
+		return false
+	}
+	attr := n.Parent()
+	if attr == nil || attr.Type() != "attribute" {
+		return false
+	}
+	call := attr.Parent()
+	if call == nil || call.Type() != "call" {
+		return false
+	}
+	stmt := call.Parent()
+	return stmt != nil && stmt.Type() == "expression_statement" && NewASTBuilder(source).lazyRelativeCall(stmt) != nil
+}
+
+// Use the original argument nodes for locations. Accept only names and
+// simple name-as-name pairs, never general Python call arguments.
+func (b *ASTBuilder) lazyRelativeCall(stmt *sitter.Node) *Node {
+	if stmt.ChildCount() != 1 || stmt.Child(0).Type() != "call" {
+		return nil
+	}
+	args := stmt.Child(0).ChildByFieldName("arguments")
+	if args == nil || args.Type() != "argument_list" || args.HasError() ||
+		!lazyRelativeHead.Match(b.source[stmt.StartByte():args.StartByte()]) ||
+		!validLazyContext(stmt, stmt, b.source) {
+		return nil
+	}
+	node := NewNode(NodeImportFrom)
+	node.Location = b.getLocation(stmt)
+	node.IsLazy = true
+	node.Level = 1
+	for i := 0; i < int(args.NamedChildCount()); i++ {
+		arg := args.NamedChild(i)
+		if b.isTrivia(arg) {
+			continue
+		}
+		name, bound := arg, arg
+		if arg.Type() == "as_pattern" {
+			name = arg.Child(0)
+			alias := arg.ChildByFieldName("alias")
+			if alias == nil || alias.NamedChildCount() != 1 {
+				return nil
+			}
+			bound = alias.NamedChild(0)
+		}
+		if name.Type() != "identifier" || bound.Type() != "identifier" ||
+			!validImportNames(name, b.source) || !validImportNames(bound, b.source) || bound.Content(b.source) == "__debug__" {
+			return nil
+		}
+		node.Names = append(node.Names, name.Content(b.source))
+		if arg.Type() == "as_pattern" {
+			target := NewNode(NodeAlias)
+			target.Location = b.getLocation(arg)
+			target.Name = name.Content(b.source)
+			target.Value = bound.Content(b.source)
+			node.AddChild(target)
+		}
+	}
+	if len(node.Names) == 0 {
+		return nil
 	}
 	return node
 }

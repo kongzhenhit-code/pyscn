@@ -98,13 +98,80 @@ func TestRejectInvalidLazyImports(t *testing.T) {
 	}
 }
 
-func TestLazyImportConservativeRecovery(t *testing.T) {
+func TestLazyRelativeImportAtEndOfSuite(t *testing.T) {
 	p := New()
-	// Valid in CPython 3.15, but recovered as a call by the pinned grammar.
-	// Never invent an import or turn its targets into ordinary variables.
-	if _, err := p.Parse(context.Background(), []byte("lazy from . import (a, b)\n")); err == nil {
-		t.Fatal("ambiguous grammar recovery must be reported")
+	for _, source := range []string{
+		"lazy from . import (abc)",
+		"lazy from . import (x, # comment\n y)",
+		"lazy from . import (x as y, # comment\n a)",
+		"lazy from . import (\n x  # comment\n )",
+		"if ready: lazy from . import (a, b)",
+		"if ready:\n    lazy from . import (x as y,)",
+		"flag = True; lazy from . import (name)",
+		"lazy from . import (x \\\n as y,)",
+	} {
+		t.Run(source, func(t *testing.T) {
+			r, err := p.Parse(t.Context(), []byte(source+"\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Tree.Close()
+			imports := r.AST.FindByType(NodeImportFrom)
+			if len(imports) != 1 || !imports[0].IsLazy || imports[0].Level != 1 || imports[0].Module != "" || len(imports[0].Names) == 0 || len(r.AST.FindByType(NodeCall)) != 0 {
+				t.Fatalf("expected a single lazy relative import, got %+v", imports)
+			}
+		})
 	}
+}
+
+func TestLazyRelativeImportPositions(t *testing.T) {
+	src := []byte("ok = 1; lazy from . import (a as b, # text\r\n  c as d, e,)\r\n")
+	original := bytes.Clone(src)
+	r, err := New().Parse(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Tree.Close()
+	if !bytes.Equal(src, original) || !bytes.Equal(r.SourceCode, original) || r.RootNode.Content(src) != string(original) {
+		t.Fatal("source changed")
+	}
+	imports := r.AST.FindByType(NodeImportFrom)
+	if len(imports) != 1 || len(r.AST.FindByType(NodeAssign)) != 1 {
+		t.Fatal("statement boundaries changed")
+	}
+	imp := imports[0]
+	if !reflect.DeepEqual(imp.Names, []string{"a", "c", "e"}) || len(imp.Children) != 2 ||
+		imp.Location != (Location{StartLine: 1, StartCol: 8, EndLine: 2, EndCol: 13}) {
+		t.Fatalf("wrong targets or position: %+v", imp)
+	}
+	for i, loc := range []Location{{StartLine: 1, StartCol: 28, EndLine: 1, EndCol: 34}, {StartLine: 2, StartCol: 2, EndLine: 2, EndCol: 8}} {
+		child := imp.Children[i]
+		if child.Type != NodeAlias || child.Parent != imp || child.Location != loc || child.Name != imp.Names[i] || child.Value != []string{"b", "d"}[i] {
+			t.Errorf("bad alias %d: %+v", i, child)
+		}
+	}
+}
+
+func TestRejectLazyRelativeCallLookalikes(t *testing.T) {
+	p := New()
+	for _, src := range []string{
+		"lazy from . import ()", "lazy from . import (x.y)", "lazy from . import (a as (b))",
+		"lazy from . import (a + b)", "lazy from . import (*parts)", "lazy from . import (a=1)",
+		"lazy from . import (a as b as c)", "lazy from . import (a as __debug__)", "lazy from . import (class)",
+		"lazy from . import (a, b)(c)", "z = lazy from . import (a)", "lazy from . import (a),",
+		"def f(): lazy from . import (a)", "class C: lazy from . import (a)",
+		"try: pass\nexcept: lazy from . import (a)", "notlazy from . import (a)",
+		"lazy from . import (a,, b)", "  lazy from . import (a)", "if ok:\nlazy from . import (a)",
+	} {
+		if r, err := p.Parse(t.Context(), []byte(src+"\n")); err == nil {
+			r.Tree.Close()
+			t.Errorf("accepted %q", src)
+		}
+	}
+}
+
+func TestLazyImportDottedName(t *testing.T) {
+	p := New()
 	r, err := p.Parse(context.Background(), []byte("lazy import pkg . services as svc\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -113,5 +180,34 @@ func TestLazyImportConservativeRecovery(t *testing.T) {
 	n := r.AST.Body[0]
 	if !reflect.DeepEqual(n.Names, []string{"pkg.services"}) || n.Children[0].Name != "pkg.services" || n.Children[0].Value != "svc" {
 		t.Fatalf("dotted target: %+v", n)
+	}
+}
+
+func TestImportStatementSeparators(t *testing.T) {
+	p := New()
+	for _, src := range []string{
+		"lazy # ordinary expression\n import pkg",
+		"lazy # ordinary expression\n\tfrom pkg import item",
+		"return lazy \\\n  from . import (a)",
+		"x = lazy \\\n  import sys",
+		"x = 1 \\\r\n  \\\r\n  import math",
+	} {
+		if r, err := p.Parse(t.Context(), []byte(src+"\n")); err == nil {
+			r.Tree.Close()
+			t.Errorf("accepted %q", src)
+		}
+	}
+	for _, src := range []string{
+		"lazy # ordinary expression\nimport pkg", "x = 1; \\\n    import math",
+		"x=1\n\\\n   import math", "x=1\\\n\nimport math", "if ok:\n    # c\n    import math",
+		"lazy \\\n  from . import (a)", "from x import a; \\\n   lazy import math",
+		"x=1\n\fimport math",
+	} {
+		r, err := p.Parse(t.Context(), []byte(src+"\n"))
+		if err != nil {
+			t.Errorf("rejected %q: %v", src, err)
+			continue
+		}
+		r.Tree.Close()
 	}
 }
