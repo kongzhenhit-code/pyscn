@@ -162,6 +162,12 @@ suite can still trigger a syntax diagnostic. Keep the alias on the same line
 as `as` in this case. A variable named `lazy` and examples in comments or
 strings do not mark imports as deferred.
 
+If pyscn skips a file for using a lazy import inside a function, class or
+`try` statement, check the line and reason in the JSON `diagnostics` list.
+For example, `def f(): lazy import math` reports
+`line 1: lazy import inside a function is not allowed`. An ordinary
+`import math` in the function already runs when the function is called.
+
 #### TYPE_CHECKING Exclusion
 
 Imports guarded by `if TYPE_CHECKING:` blocks are excluded from dependency edges. These imports exist only for static type checkers and do not create runtime dependencies, so including them would produce false circular dependency reports. The analyzer walks up the AST parent chain to detect this pattern, handling both `TYPE_CHECKING` and `typing.TYPE_CHECKING` forms.

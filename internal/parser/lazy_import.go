@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -16,9 +17,15 @@ var lazyRelativeHead = regexp.MustCompile("^lazy" + lazySpace + "+from" + lazySp
 // An escaped newline may separate the tokens, a logical newline may not.
 var lazyImportGap = regexp.MustCompile("^" + lazySpace + "+$")
 
-func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
+// checkLazyImport only diagnoses a lazy import after recognizing its full
+// shape. Malformed statements keep the parser's ordinary syntax diagnostic.
+func checkLazyImport(prefix *sitter.Node, source []byte) error {
+	if stmt := lazyRelativeStatement(prefix, source); stmt != nil {
+		// A continuation can put the recovered "from" below the keyword.
+		return checkLazyScope(stmt)
+	}
 	if prefix.Content(source) != "lazy" || prefix.ChildCount() != 1 || prefix.Child(0).Type() != "identifier" {
-		return false
+		return errSyntax
 	}
 	stmt := prefix.NextSibling()
 	for stmt != nil && stmt.Type() == "line_continuation" {
@@ -28,26 +35,41 @@ func isLazyImportPrefix(prefix *sitter.Node, source []byte) bool {
 	if stmt != nil && stmt.Type() == "block" {
 		stmt = stmt.Child(0)
 	}
-	if stmt == nil || (stmt.Type() != "import_statement" && stmt.Type() != "import_from_statement") || stmt.HasError() {
-		return false
+	if stmt == nil || stmt.HasError() || !lazyImportGap.Match(source[prefix.EndByte():stmt.StartByte()]) ||
+		!validLazyPlacement(prefix, source) || !validLazyEnd(stmt) {
+		return errSyntax
 	}
-	if !lazyImportGap.Match(source[prefix.EndByte():stmt.StartByte()]) {
-		return false
+	switch stmt.Type() {
+	case "future_import_statement":
+		return fmt.Errorf("line %d: lazy __future__ import is not allowed", prefix.StartPoint().Row+1)
+	case "import_statement", "import_from_statement":
+		if firstChildOfType(stmt, "wildcard_import") != nil {
+			return fmt.Errorf("line %d: lazy wildcard import is not allowed", prefix.StartPoint().Row+1)
+		}
+		if !validLazyTargets(stmt, source) {
+			return errSyntax
+		}
+		return checkLazyScope(prefix)
 	}
-	return validLazyContext(prefix, stmt, source) && validLazyTargets(stmt, source)
+	return errSyntax
 }
 
-func validLazyContext(prefix, stmt *sitter.Node, source []byte) bool {
-	if !validLazyPlacement(prefix, source) || !validLazyEnd(stmt) {
-		return false
-	}
-	for scope := stmt.Parent(); scope != nil; scope = scope.Parent() {
+func checkLazyScope(start *sitter.Node) error {
+	for scope := start.Parent(); scope != nil; scope = scope.Parent() {
+		var where string
 		switch scope.Type() {
-		case "function_definition", "class_definition", "try_statement":
-			return false
+		case "function_definition":
+			where = "a function"
+		case "class_definition":
+			where = "a class"
+		case "try_statement":
+			where = "a try statement"
+		default:
+			continue
 		}
+		return fmt.Errorf("line %d: lazy import inside %s is not allowed", start.StartPoint().Row+1, where)
 	}
-	return true
+	return nil
 }
 
 // In a block the parser may put the first lazy prefix outside the
@@ -114,7 +136,7 @@ func beforeImport(node *sitter.Node) *sitter.Node {
 }
 
 func validLazyTargets(stmt *sitter.Node, source []byte) bool {
-	if stmt.Child(int(stmt.ChildCount())-1).Type() == "," || firstChildOfType(stmt, "wildcard_import") != nil {
+	if stmt.Child(int(stmt.ChildCount())-1).Type() == "," {
 		return false
 	}
 	for i := 0; i < int(stmt.ChildCount()); i++ {
@@ -204,20 +226,23 @@ func normalizeLazyNames(node *Node) *Node {
 // At the end of a suite the pinned grammar can recover "lazy from . import
 // (name)" as a call, with the single error "from" inside its attribute.
 // Only that error can be ignored. The entire statement must be an import.
-func isLazyRelativeCallError(n *sitter.Node, source []byte) bool {
+func lazyRelativeStatement(n *sitter.Node, source []byte) *sitter.Node {
 	if n.Content(source) != "from" || n.ChildCount() != 1 || n.Child(0).Type() != "identifier" {
-		return false
+		return nil
 	}
 	attr := n.Parent()
 	if attr == nil || attr.Type() != "attribute" {
-		return false
+		return nil
 	}
 	call := attr.Parent()
 	if call == nil || call.Type() != "call" {
-		return false
+		return nil
 	}
 	stmt := call.Parent()
-	return stmt != nil && stmt.Type() == "expression_statement" && NewASTBuilder(source).lazyRelativeCall(stmt) != nil
+	if stmt == nil || stmt.Type() != "expression_statement" || NewASTBuilder(source).lazyRelativeCall(stmt) == nil {
+		return nil
+	}
+	return stmt
 }
 
 // Use the original argument nodes for locations. Accept only names and
@@ -229,7 +254,7 @@ func (b *ASTBuilder) lazyRelativeCall(stmt *sitter.Node) *Node {
 	args := stmt.Child(0).ChildByFieldName("arguments")
 	if args == nil || args.Type() != "argument_list" || args.HasError() ||
 		!lazyRelativeHead.Match(b.source[stmt.StartByte():args.StartByte()]) ||
-		!validLazyContext(stmt, stmt, b.source) {
+		!validLazyPlacement(stmt, b.source) || !validLazyEnd(stmt) {
 		return nil
 	}
 	node := NewNode(NodeImportFrom)

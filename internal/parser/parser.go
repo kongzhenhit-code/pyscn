@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -104,6 +105,8 @@ func (p *Parser) FindNodes(node *sitter.Node, nodeType string) []*sitter.Node {
 	return nodes
 }
 
+var errSyntax = errors.New("syntax errors found in source code")
+
 // CheckSyntax returns an error describing the first syntax problem in the parsed
 // tree, or nil when the source is valid Python 3. Beyond the ERROR and MISSING
 // nodes tree-sitter reports, it also rejects legacy constructs that the grammar
@@ -112,16 +115,16 @@ func (p *Parser) CheckSyntax(node *sitter.Node, source []byte) error {
 	seenLazy := false
 	return p.WalkTree(node, func(n *sitter.Node) error {
 		if n.IsMissing() {
-			return fmt.Errorf("syntax errors found in source code")
+			return errSyntax
 		}
 		if n.IsError() && !isBracketlessExceptListError(n) {
-			if !isLazyImportPrefix(n, source) && !isLazyRelativeCallError(n, source) {
-				return fmt.Errorf("syntax errors found in source code")
+			if err := checkLazyImport(n, source); err != nil {
+				return err
 			}
 			seenLazy = true
 		}
 		if seenLazy && n.Type() == "future_import_statement" {
-			return fmt.Errorf("future import after a lazy import")
+			return fmt.Errorf("line %d: __future__ import after a lazy import", n.StartPoint().Row+1)
 		}
 		if reason := invalidInPython3(n, source); reason != "" {
 			return fmt.Errorf("line %d: %s is not valid Python 3", int(n.StartPoint().Row)+1, reason)

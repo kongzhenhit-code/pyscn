@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -209,5 +210,32 @@ func TestImportStatementSeparators(t *testing.T) {
 			continue
 		}
 		r.Tree.Close()
+	}
+}
+
+func TestLazyImportDiagnostics(t *testing.T) {
+	p := New()
+	for _, tc := range []struct {
+		source, want string
+	}{
+		{"def compute():\n    lazy import math", "line 2: lazy import inside a function"},
+		{"async def compute():\n    lazy from . import (value)", "line 2: lazy import inside a function"},
+		{"async def compute():\n    lazy \\\n        from . import (value)", "line 2: lazy import inside a function"},
+		{"class Cart:\n    if enabled:\n        lazy import totals", "line 3: lazy import inside a class"},
+		{"try:\n    pass\nexcept ImportError:\n    lazy import fallback", "line 4: lazy import inside a try statement"},
+		{"try: pass\nfinally: lazy from . import (notify)", "line 2: lazy import inside a try statement"},
+		{"# first\nlazy from reports import *", "line 2: lazy wildcard import"},
+		{"lazy from __future__ import annotations", "line 1: lazy __future__ import"},
+		{"lazy import math\nfrom __future__ import annotations", "line 2: __future__ import after a lazy import"},
+		{"lazy lazy import math", "syntax errors found in source code"},
+		{"x = lazy import math", "syntax errors found in source code"},
+		{"def f(): lazy from . import (call())", "syntax errors found in source code"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			_, err := p.Parse(t.Context(), []byte(tc.source+"\n"))
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("got %v, expected %q", err, tc.want)
+			}
+		})
 	}
 }
