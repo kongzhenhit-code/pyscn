@@ -154,6 +154,28 @@ When another module does `from mypackage import ClassA`, a naive analysis would 
 4. Caching results per package to avoid repeated parsing
 5. Resolving each imported name independently -- different names may come from different source modules
 
+Named relative imports use the same lookup as absolute imports. For example:
+
+```python
+# shop/api/__init__.py
+from .prices import compute as quote
+
+# shop/checkout.py
+from .api import quote     # Same source as: from shop.api import quote
+```
+
+Run `pyscn analyze --select deps --json -o - .` from the project root.
+The direct dependency of `shop.checkout` is `shop.api.prices`, even when a
+separate `shop/api/quote.py` exists. If a partial scan omits `prices.py`,
+the dependency stays on `shop.api`. Imports and `__all__` assignments inside
+functions, classes, `TYPE_CHECKING` or `__main__` guards do not define
+package exports. The runtime `else` branch still counts.
+
+Bare relative imports such as `from . import quote` retain the child-module
+lookup. During package initialization the final export may not yet be bound.
+This static rule can still pick a same-named child if the export is already
+bound at runtime.
+
 #### TYPE_CHECKING Exclusion
 
 Imports guarded by `if TYPE_CHECKING:` blocks are excluded from dependency edges. These imports exist only for static type checkers and do not create runtime dependencies, so including them would produce false circular dependency reports. The analyzer walks up the AST parent chain to detect this pattern, handling both `TYPE_CHECKING` and `typing.TYPE_CHECKING` forms.
