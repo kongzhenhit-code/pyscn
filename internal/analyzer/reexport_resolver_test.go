@@ -424,3 +424,34 @@ func TestReExportResolverWildcardNotSupported(t *testing.T) {
 		t.Fatal("expected wildcard re-exports to NOT be tracked")
 	}
 }
+
+func TestReExportResolverUsesPackageScope(t *testing.T) {
+	for _, scope := range []string{"def load():", "async def load():", "class Options:", "if TYPE_CHECKING:", "if __name__ == '__main__':"} {
+		t.Run(scope, func(t *testing.T) {
+			root := t.TempDir()
+			pkg := filepath.Join(root, "shop")
+			if err := os.Mkdir(pkg, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			source := `from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    pass
+else:
+    from .prices import quote
+` + scope + `
+    from .internal import quote, hidden
+    __all__ = ["hidden"]
+`
+			if err := os.WriteFile(filepath.Join(pkg, "__init__.py"), []byte(source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			resolver := NewReExportResolver(root)
+			if module, ok := resolver.ResolveReExport("shop", "quote"); !ok || module != "shop.prices" {
+				t.Errorf("expected quote from shop.prices, got %q", module)
+			}
+			if module, ok := resolver.ResolveReExport("shop", "hidden"); ok {
+				t.Errorf("unexpected re-export from %q", module)
+			}
+		})
+	}
+}

@@ -660,6 +660,23 @@ func (b *ASTBuilder) buildAssertStatement(tsNode *sitter.Node) *Node {
 	return node
 }
 
+// Dotted names span the original spacing and line continuations. Only
+// identifiers and dots belong to the module path used for resolution.
+func (b *ASTBuilder) importPath(n *sitter.Node) string {
+	text := b.getNodeText(n)
+	if !strings.ContainsAny(text, " \t\f\\") {
+		return text
+	}
+	var path strings.Builder
+	for i := 0; i < int(n.ChildCount()); i++ {
+		child := n.Child(i)
+		if child.Type() == "identifier" || child.Type() == "." {
+			path.WriteString(b.getNodeText(child))
+		}
+	}
+	return path.String()
+}
+
 // buildImportStatement builds an import statement node
 func (b *ASTBuilder) buildImportStatement(tsNode *sitter.Node) *Node {
 	node := b.newImport(tsNode, NodeImport)
@@ -673,16 +690,13 @@ func (b *ASTBuilder) buildImportStatement(tsNode *sitter.Node) *Node {
 		if fieldName == "name" && child != nil {
 			if child.Type() == "dotted_name" {
 				// Simple import
-				node.Names = append(node.Names, b.getNodeText(child))
+				node.Names = append(node.Names, b.importPath(child))
 			} else if child.Type() == "aliased_import" {
 				// Import with alias
 				if alias := b.buildAlias(child); alias != nil {
 					alias.ImportPos = len(node.Names) + 1
 					node.AddChild(alias)
-					// Also add the original name to Names
-					if nameChild := b.getChildByFieldName(child, "name"); nameChild != nil {
-						node.Names = append(node.Names, b.getNodeText(nameChild))
-					}
+					node.Names = append(node.Names, alias.Name)
 				}
 			}
 		}
@@ -711,14 +725,13 @@ func (b *ASTBuilder) buildImportFromStatement(tsNode *sitter.Node) *Node {
 			for i := 0; i < int(moduleNode.ChildCount()); i++ {
 				child := moduleNode.Child(i)
 				if child != nil && child.Type() == "import_prefix" {
-					dots := b.getNodeText(child)
-					node.Level = len(dots)
+					node.Level = strings.Count(b.getNodeText(child), ".")
 				} else if child != nil && child.Type() == "dotted_name" {
-					node.Module = b.getNodeText(child)
+					node.Module = b.importPath(child)
 				}
 			}
 		} else {
-			node.Module = b.getNodeText(moduleNode)
+			node.Module = b.importPath(moduleNode)
 		}
 	}
 
@@ -2037,7 +2050,7 @@ func (b *ASTBuilder) buildAlias(tsNode *sitter.Node) *Node {
 
 	if tsNode.Type() == "aliased_import" {
 		if nameNode := b.getChildByFieldName(tsNode, "name"); nameNode != nil {
-			node.Name = b.getNodeText(nameNode)
+			node.Name = b.importPath(nameNode)
 		}
 		if aliasNode := b.getChildByFieldName(tsNode, "alias"); aliasNode != nil {
 			node.Value = b.getNodeText(aliasNode)
