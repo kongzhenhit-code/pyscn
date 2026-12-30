@@ -160,6 +160,25 @@ flowchart TD
 - Both support optional `else` clauses (executed when the loop completes normally without `break`).
 - `break` connects to the loop exit block; `continue` connects to the loop header.
 
+The loop's `else` adds no decision by itself. Conditions in its body still
+count. For example, `lookup` below has complexity 4 (the base, the loop and
+two conditions). A successful lookup skips the fallback.
+
+```python
+def lookup(rows, use_default):
+    for row in rows:
+        if row.active:
+            break
+    else:
+        if use_default:
+            return default_row()
+        return None
+    return row
+```
+
+Run `pyscn analyze --select complexity,deadcode --min-complexity 1 .` to check
+the count and any unreachable statements after a return in the fallback.
+
 #### Exception Handling (try/except/finally)
 
 The try handler creates:
