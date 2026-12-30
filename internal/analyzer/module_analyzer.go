@@ -511,8 +511,16 @@ func (ma *ModuleAnalyzer) importDependencyTargets(graph *DependencyGraph, imp *I
 			continue
 		}
 
-		if !imp.IsRelative {
+		// A named relative target is already fully qualified. For a bare
+		// "from . import x", the enclosing package can still be initializing,
+		// so its final export map may not describe the binding at this point.
+		if !imp.IsRelative || imp.Statement != "" {
 			if resolvedModule, found := ma.reExportResolver.ResolveReExport(targetModule, importedName); found {
+				// A partial scan may omit the source. Keep the known package
+				// edge instead of dropping it or selecting an unrelated child.
+				if graph.GetModule(resolvedModule) == nil {
+					resolvedModule = targetModule
+				}
 				targets[resolvedModule] = true
 				continue
 			}
@@ -1260,7 +1268,7 @@ func (ma *ModuleAnalyzer) isInTypeCheckingBlock(node *parser.Node) bool {
 	current := node.Parent
 	for current != nil {
 		if current.Type == parser.NodeIf || current.Type == parser.NodeElifClause {
-			if ma.isTypeCheckingCondition(current.Test) && containsDirectNode(current.Body, child) {
+			if isTypeCheckingCondition(current.Test) && containsDirectNode(current.Body, child) {
 				return true
 			}
 		}
@@ -1325,7 +1333,7 @@ func containsDirectNode(nodes []*parser.Node, target *parser.Node) bool {
 	return false
 }
 
-func (ma *ModuleAnalyzer) isTypeCheckingCondition(expr *parser.Node) bool {
+func isTypeCheckingCondition(expr *parser.Node) bool {
 	if expr == nil {
 		return false
 	}
@@ -1339,13 +1347,13 @@ func (ma *ModuleAnalyzer) isTypeCheckingCondition(expr *parser.Node) bool {
 	}
 
 	if expr.Type == parser.NodeBoolOp {
-		return ma.isTypeCheckingBoolOp(expr)
+		return isTypeCheckingBoolOp(expr)
 	}
 
 	return false
 }
 
-func (ma *ModuleAnalyzer) isTypeCheckingBoolOp(expr *parser.Node) bool {
+func isTypeCheckingBoolOp(expr *parser.Node) bool {
 	children := expr.GetChildren()
 	if len(children) == 0 {
 		return false
@@ -1354,13 +1362,13 @@ func (ma *ModuleAnalyzer) isTypeCheckingBoolOp(expr *parser.Node) bool {
 	switch expr.Op {
 	case "and":
 		for _, child := range children {
-			if ma.isTypeCheckingCondition(child) {
+			if isTypeCheckingCondition(child) {
 				return true
 			}
 		}
 	case "or":
 		for _, child := range children {
-			if !ma.isTypeCheckingCondition(child) {
+			if !isTypeCheckingCondition(child) {
 				return false
 			}
 		}

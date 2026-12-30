@@ -189,7 +189,7 @@ func (r *ReExportResolver) extractReExports(ast *parser.Node, packageName string
 	}
 
 	// Walk the AST looking for ImportFrom statements
-	r.walkNode(ast, func(node *parser.Node) bool {
+	r.walkPackageScope(ast, func(node *parser.Node) bool {
 		if node.Type == parser.NodeImportFrom {
 			r.processImportFrom(node, packageName, exports)
 		}
@@ -297,7 +297,7 @@ func (r *ReExportResolver) extractAllDeclaration(ast *parser.Node) ([]string, bo
 		return allNames, hasAll
 	}
 
-	r.walkNode(ast, func(node *parser.Node) bool {
+	r.walkPackageScope(ast, func(node *parser.Node) bool {
 		if node.Type == parser.NodeAssign {
 			// Check if this is __all__ = [...]
 			for _, target := range node.Targets {
@@ -338,10 +338,24 @@ func (r *ReExportResolver) extractListElements(assignNode *parser.Node) []string
 	return elements
 }
 
-// walkNode recursively walks the AST and calls the visitor function
-func (r *ReExportResolver) walkNode(node *parser.Node, visitor func(*parser.Node) bool) {
+// walkPackageScope visits potential runtime bindings in __init__.py. Imports
+// and __all__ assignments in a different scope cannot define package exports.
+func (r *ReExportResolver) walkPackageScope(node *parser.Node, visitor func(*parser.Node) bool) {
 	if node == nil {
 		return
+	}
+
+	switch node.Type {
+	case parser.NodeClassDef, parser.NodeFunctionDef, parser.NodeAsyncFunctionDef:
+		return
+	case parser.NodeIf, parser.NodeElifClause:
+		if isTypeCheckingCondition(node.Test) || isMainGuardCondition(node.Test) {
+			// Only the else/elif path can run when the package is imported.
+			for _, child := range node.Orelse {
+				r.walkPackageScope(child, visitor)
+			}
+			return
+		}
 	}
 
 	if !visitor(node) {
@@ -350,6 +364,6 @@ func (r *ReExportResolver) walkNode(node *parser.Node, visitor func(*parser.Node
 
 	// Walk all children
 	for _, child := range node.GetChildren() {
-		r.walkNode(child, visitor)
+		r.walkPackageScope(child, visitor)
 	}
 }
