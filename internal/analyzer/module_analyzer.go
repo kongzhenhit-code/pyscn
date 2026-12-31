@@ -515,7 +515,7 @@ func (ma *ModuleAnalyzer) importDependencyTargets(graph *DependencyGraph, imp *I
 		// "from . import x", the enclosing package can still be initializing,
 		// so its final export map may not describe the binding at this point.
 		if !imp.IsRelative || imp.Statement != "" {
-			if resolvedModule, found := ma.reExportResolver.ResolveReExport(targetModule, importedName); found {
+			if resolvedModule, found := ma.reExportResolver.resolve(targetModule, importedName, true); found {
 				// A partial scan may omit the source. Keep the known package
 				// edge instead of dropping it or selecting an unrelated child.
 				if graph.GetModule(resolvedModule) == nil {
