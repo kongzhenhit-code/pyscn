@@ -153,6 +153,9 @@ from .module_x import PublicClass, PrivateClass
 	if found {
 		t.Fatal("expected PrivateClass to NOT be found (not in __all__)")
 	}
+	if source, ok := resolver.resolve("pkg_a", "PrivateClass", true); !ok || source != "pkg_a.module_x" {
+		t.Errorf("explicit PrivateClass lookup = (%q, %t), want pkg_a.module_x", source, ok)
+	}
 }
 
 func TestReExportResolverCaching(t *testing.T) {

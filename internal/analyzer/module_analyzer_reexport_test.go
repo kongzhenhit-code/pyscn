@@ -414,3 +414,48 @@ func TestReExportKeepsPackageWhenSourceIsOutsideSnapshot(t *testing.T) {
 		t.Errorf("resolved %d, unresolved %d", graph.ResolvedImports, graph.UnresolvedImports)
 	}
 }
+
+func TestExplicitImportsOutsidePackageAll(t *testing.T) {
+	for _, tc := range []struct {
+		name, statement, backEdge, target string
+		cycle                             bool
+	}{
+		{"absolute", "from shop.api import quote", "quote", "shop.api.prices", false},
+		{"relative alias", "from .api import quote as cost", "prices", "shop.api.prices", true},
+		{"wildcard", "from .api import *", "quote", "shop.api", false},
+		{"explicit child", "import shop.api.quote", "quote", "shop.api.quote", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shop := filepath.Join(root, "shop")
+			api := filepath.Join(shop, "api")
+			if err := os.MkdirAll(api, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sources := map[string]string{
+				filepath.Join(shop, "__init__.py"): "",
+				filepath.Join(shop, "checkout.py"): tc.statement + "\n",
+				filepath.Join(api, "__init__.py"):  "from .prices import compute as quote\nversion = 1\n__all__ = ['version']\n",
+				filepath.Join(api, "quote.py"):     "pass\n",
+				filepath.Join(api, "prices.py"):    "def compute(): return 1\n",
+			}
+			sources[filepath.Join(api, tc.backEdge+".py")] += "import shop.checkout\n"
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeParsedModules(t.Context(), parseModuleSources(t, sources))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := graph.GetModule("shop.checkout").Dependencies
+			if len(deps) != 1 || !deps[tc.target] {
+				t.Errorf("dependencies = %v, want only %s", deps, tc.target)
+			}
+			cycles := NewCircularDependencyDetector(graph).DetectCircularDependencies()
+			if cycles.HasCircularDependencies != tc.cycle {
+				t.Errorf("cycle = %t, want %t", cycles.HasCircularDependencies, tc.cycle)
+			}
+		})
+	}
+}
