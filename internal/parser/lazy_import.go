@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
@@ -36,7 +37,7 @@ func checkLazyImport(prefix *sitter.Node, source []byte) error {
 		stmt = stmt.Child(0)
 	}
 	if stmt == nil || stmt.HasError() || !lazyImportGap.Match(source[prefix.EndByte():stmt.StartByte()]) ||
-		!validLazyPlacement(prefix, source) || !validLazyEnd(stmt) {
+		!validLazyPlacement(prefix, source) || !validLazyEnd(stmt, source) {
 		return errSyntax
 	}
 	switch stmt.Type() {
@@ -97,23 +98,44 @@ func validLazyPlacement(prefix *sitter.Node, source []byte) bool {
 
 // A missing newline may be invisible to Child(). Require a separator or
 // a new logical line at the same indentation as this suite.
-func validLazyEnd(stmt *sitter.Node) bool {
+func validLazyEnd(stmt *sitter.Node, source []byte) bool {
 	next := stmt.NextSibling()
 	line := stmt.EndPoint().Row
 	for next != nil && next.Type() == "line_continuation" {
 		line = next.EndPoint().Row
 		next = next.NextSibling()
 	}
-	if next == nil || next.Type() == ";" {
+	if next != nil && next.Type() == ";" {
 		return true
 	}
-	if next.Type() != "comment" && next.StartPoint().Row == line {
+	if next != nil && next.Type() != "comment" && next.StartPoint().Row == line {
 		return false
 	}
-	for next != nil && next.Type() == "comment" {
-		next = next.NextSibling()
+	// A dedent after the last import can end several nested suites. The
+	// next statement must still align with the suite it was assigned to.
+	for {
+		for next != nil && next.Type() == "comment" {
+			next = next.NextSibling()
+		}
+		suite := stmt.Parent()
+		if next != nil {
+			// A form feed at the start of a physical line resets indentation.
+			col := next.StartPoint().Column
+			indent := source[next.StartByte()-col:next.StartByte()]
+			if reset := bytes.LastIndexByte(indent, '\f'); reset >= 0 {
+				col -= uint32(reset+1)
+			}
+			return col == suiteColumn(suite)
+		}
+		if suite.Type() != "block" {
+			return true
+		}
+		stmt = suite.Parent()
+		if stmt.Parent().Type() != "module" && stmt.Parent().Type() != "block" {
+			return true
+		}
+		next = stmt.NextSibling()
 	}
-	return next == nil || next.StartPoint().Column == suiteColumn(stmt.Parent())
 }
 
 func suiteColumn(parent *sitter.Node) uint32 {
@@ -254,7 +276,7 @@ func (b *ASTBuilder) lazyRelativeCall(stmt *sitter.Node) *Node {
 	args := stmt.Child(0).ChildByFieldName("arguments")
 	if args == nil || args.Type() != "argument_list" || args.HasError() ||
 		!lazyRelativeHead.Match(b.source[stmt.StartByte():args.StartByte()]) ||
-		!validLazyPlacement(stmt, b.source) || !validLazyEnd(stmt) {
+		!validLazyPlacement(stmt, b.source) || !validLazyEnd(stmt, b.source) {
 		return nil
 	}
 	node := NewNode(NodeImportFrom)

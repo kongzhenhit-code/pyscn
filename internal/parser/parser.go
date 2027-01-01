@@ -40,7 +40,19 @@ func (p *Parser) Parse(ctx context.Context, source []byte) (*ParseResult, error)
 	}
 
 	rootNode := tree.RootNode()
-	if err := p.CheckSyntax(rootNode, source); err != nil {
+	err = p.CheckSyntax(rootNode, source)
+	if err == errSyntax {
+		retry, parseErr := p.retryImportAlias(ctx, rootNode, source)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if retry != nil {
+			tree.Close()
+			tree, rootNode = retry, retry.RootNode()
+			err = p.CheckSyntax(rootNode, source)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 

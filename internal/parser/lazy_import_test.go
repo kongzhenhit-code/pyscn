@@ -239,3 +239,76 @@ func TestLazyImportDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestContinuedLazyImportAlias(t *testing.T) {
+	p := New()
+	for _, tc := range []struct {
+		prefix, stmt, gap string
+	}{
+		{"if ready:\n    ", "lazy from . import ", "\n "},
+		{"for i in seq:\n    ", "lazy from . import ", "\n "},
+		{"if ready:\n    x=1\n    ", "lazy from . import ", "\n "},
+		{"if ready:\n    ", "lazy from .pkg import ", "\r\n"},
+		{"if ready:\n    ", "lazy from pkg import ", " # note\n "},
+	} {
+		src := []byte(tc.prefix + tc.stmt + "(a as z, b as" + tc.gap + "y)\n")
+		original := bytes.Clone(src)
+		r, err := p.Parse(t.Context(), src)
+		if err != nil {
+			t.Errorf("rejected %q: %v", src, err)
+			continue
+		}
+		defer r.Tree.Close()
+		if !bytes.Equal(src, original) || r.RootNode.Content(src) != string(original) {
+			t.Fatal("source changed")
+		}
+		imports := r.AST.FindByType(NodeImportFrom)
+		if len(imports) != 1 || !imports[0].IsLazy || !reflect.DeepEqual(imports[0].Names, []string{"a", "b"}) || len(imports[0].Children) != 2 {
+			t.Fatalf("bad import in %q: %+v", src, imports)
+		}
+		last := imports[0].Children[1]
+		line := bytes.Count(src, []byte("\n"))
+		column := len(tc.gap) - strings.LastIndex(tc.gap, "\n")
+		if last.Name != "b" || last.Value != "y" || last.Location.EndLine != line || last.Location.EndCol != column || imports[0].Location.EndLine != line || imports[0].Location.EndCol != column+1 {
+			t.Errorf("bad alias in %q: %+v %+v", src, last, imports[0].Location)
+		}
+	}
+	for _, src := range []string{
+		"if ready:\n    lazy from . import (x as\n y.z)",
+		"if ready:\n    lazy from . import (x as # note\n __debug__)",
+		"if ready:\n    lazy from . import (x as\n for)",
+		"if ready:\n    lazy from . import (x as\n y, z as\n )",
+		"if ready:\n    lazy from . import (x as\n y)\n  pass",
+		"if ready:\n    lazy from . import x as\n y",
+		"def f():\n    lazy from . import (x as\n y)",
+		"if ready:\n    lazy from . import (x as\n y)\nif ? broken",
+	} {
+		if r, err := p.Parse(t.Context(), []byte(src+"\n")); err == nil {
+			r.Tree.Close()
+			t.Errorf("accepted %q", src)
+		}
+	}
+}
+
+func TestContinuedLazyAliasBoundaries(t *testing.T) {
+	p := New()
+	for _, tc := range []struct {
+		src   string
+		count int
+	}{
+		{"if ready:\n    lazy from . import (b as\n y)\n    lazy from . import (c as\n z)\n", 2},
+		{"if ready:\n    lazy from . import (b as\n y)\n\fpass\n", 1},
+		{"if ready:\n    lazy import x\n\fpass\n", 1},
+		{"if ready:\n    lazy from . import (b as\n y)\npass\n", 1},
+	} {
+		r, err := p.Parse(t.Context(), []byte(tc.src))
+		if err != nil {
+			t.Errorf("rejected %q: %v", tc.src, err)
+			continue
+		}
+		defer r.Tree.Close()
+		if imports := r.AST.Find(func(n *Node) bool { return n.IsLazy }); len(imports) != tc.count {
+			t.Errorf("expected %d imports in %q, got %d", tc.count, tc.src, len(imports))
+		}
+	}
+}

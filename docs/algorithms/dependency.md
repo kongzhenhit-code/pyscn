@@ -188,11 +188,19 @@ At the end of a file or suite, a parenthesized relative import such as
 `lazy from . import (billing as bill, inventory)` retains both
 module names and the original positions of the statement and alias. The bundled
 grammar may mark the prefix as a recovery node. pyscn validates the statement
-and represents it as a deferred import in its internal AST. In a nested
-suite, splitting a target after `as` and dedenting the alias outside the
-suite can still trigger a syntax diagnostic. Keep the alias on the same line
-as `as` in this case. A variable named `lazy` and examples in comments or
-strings do not mark imports as deferred.
+and represents it as a deferred import in its internal AST. A variable named `lazy` and
+examples in comments or strings do not mark imports as deferred.
+
+Parenthesized lazy imports can continue after `as`, even when the alias
+starts to the left of the surrounding block. In the following example,
+`billing` remains a deferred dependency. Analysis also includes `inventory`
+and any functions defined later in the file.
+
+```python
+if enabled:
+    lazy from . import (billing as
+  bill, inventory)
+```
 
 If pyscn skips a file for using a lazy import inside a function, class or
 `try` statement, check the line and reason in the JSON `diagnostics` list.
