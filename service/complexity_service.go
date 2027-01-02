@@ -105,6 +105,11 @@ func (r *complexityFileResults) empty() bool {
 	return len(r.scopes) == 0 && len(r.rawMetricResults) == 0
 }
 
+// Counting rule IDs identify exact rule sets, including across branches.
+// IDs 2–6 belong to separate expression-counting variants. This fork's
+// loop-else CFG change uses 7. A combined rule set must use a distinct ID.
+const cyclomaticRevision = 7
+
 // buildComplexityResponse derives the reported scopes, summary, and module
 // rollups from the complete analyzed population.
 func (s *ComplexityServiceImpl) buildComplexityResponse(results *complexityFileResults, req domain.ComplexityRequest) (*domain.ComplexityResponse, error) {
@@ -148,6 +153,10 @@ func (s *ComplexityServiceImpl) buildComplexityResponse(results *complexityFileR
 		Version:             version.Version,
 		Config:              s.buildConfigForResponse(req),
 		Request:             &req,
+	}
+	// Display filters can hide every function in a measured population.
+	if len(results.scopes) > 0 {
+		response.CyclomaticRevision = cyclomaticRevision
 	}
 	if err := response.ValidateAnalyzedScopes(); err != nil {
 		return nil, domain.NewAnalysisError("invalid complexity analysis result", err)
