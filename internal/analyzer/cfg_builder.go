@@ -75,6 +75,7 @@ type exceptionContext struct {
 	handlers          []*BasicBlock // Exception handler blocks
 	elseBlock         *BasicBlock   // Try else clause (optional)
 	processingFinally bool          // True while processing the finally block body
+	groupNext         *BasicBlock   // Remaining subgroups after an except* handler
 }
 
 // CFGBuilder builds control flow graphs from AST nodes
@@ -1033,8 +1034,24 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 		b.cfg.ConnectBlocks(tryBlock, handlerBlock, EdgeException)
 	}
 
+	afterHandlers := exitBlock
+	if finallyBlock != nil {
+		afterHandlers = finallyBlock
+	}
+	var remaining []*BasicBlock
+	if stmt.IsTryStar {
+		// Newly raised exceptions cannot re-enter this group's handlers.
+		exceptionCtx.handlers = nil
+		remaining = b.groupContinuations(handlers, afterHandlers)
+	}
+
 	// Process exception handlers
 	for i, handler := range stmt.Handlers {
+		nextAfterHandler := afterHandlers
+		if i < len(remaining) {
+			nextAfterHandler = remaining[i]
+			exceptionCtx.groupNext = nextAfterHandler
+		}
 		handlerBlock := handlers[i]
 		b.currentBlock = handlerBlock
 
@@ -1046,14 +1063,7 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 			b.processStatement(handlerStmt)
 		}
 
-		// Handler flows to finally (if present) or exit
-		var nextAfterHandler *BasicBlock
-		if finallyBlock != nil {
-			nextAfterHandler = finallyBlock
-		} else {
-			nextAfterHandler = exitBlock
-		}
-
+		exceptionCtx.groupNext = nil
 		if !b.hasSuccessor(b.currentBlock, b.cfg.Exit) {
 			b.cfg.ConnectBlocks(b.currentBlock, nextAfterHandler, EdgeNormal)
 		}
@@ -1182,6 +1192,24 @@ func (b *CFGBuilder) processTryStatement(stmt *parser.Node) {
 	b.currentBlock = exitBlock
 }
 
+// groupContinuations shares a linear chain of optional later handlers.
+// A remaining subgroup can match the next clause or skip it. Keep those
+// edges exceptional: the AST already counts each clause as one decision.
+func (b *CFGBuilder) groupContinuations(handlers []*BasicBlock, done *BasicBlock) []*BasicBlock {
+	if len(handlers) < 2 {
+		return nil
+	}
+	next := make([]*BasicBlock, len(handlers)-1)
+	for i := len(handlers) - 1; i > 0; i-- {
+		dispatch := b.createBlock("except_group_remainder")
+		b.cfg.ConnectBlocks(dispatch, handlers[i], EdgeException)
+		b.cfg.ConnectBlocks(dispatch, done, EdgeNormal)
+		next[i-1] = dispatch
+		done = dispatch
+	}
+	return next
+}
+
 // processRaiseStatement handles raise statements
 func (b *CFGBuilder) processRaiseStatement(stmt *parser.Node) {
 	// Add raise statement to current block
@@ -1202,6 +1230,11 @@ func (b *CFGBuilder) processRaiseStatement(stmt *parser.Node) {
 		// Remember the first non-processing context for fallback to handlers
 		if fallbackExceptionCtx == nil {
 			fallbackExceptionCtx = exceptionCtx
+			// A raise in an except* suite doesn't cancel the remaining
+			// subgroups. Their exact split and final merge are not modeled.
+			if exceptionCtx.groupNext != nil {
+				b.cfg.ConnectBlocks(b.currentBlock, exceptionCtx.groupNext, EdgeException)
+			}
 		}
 		if exceptionCtx.finallyBlock != nil {
 			targetFinallyBlock = exceptionCtx.finallyBlock
@@ -1335,99 +1368,55 @@ func (b *CFGBuilder) processMatchStatement(stmt *parser.Node) {
 
 // processComprehension handles list/dict/set comprehensions and generator expressions
 func (b *CFGBuilder) processComprehension(node *parser.Node) {
-	// Comprehensions are modeled as implicit loops that build a result
-	// Structure: init -> loop_header -> [filter] -> body -> append -> loop_header
-	//                 \-> exit
-
-	// Create initialization block (creates result container)
 	initBlock := b.createBlock(LabelCompInit)
 	b.cfg.ConnectBlocks(b.currentBlock, initBlock, EdgeNormal)
-
-	// Add the comprehension node to init block for result container creation
 	initBlock.AddStatement(node)
-
-	// Create exit block (returns completed result)
 	exitBlock := b.createBlock(LabelCompExit)
 
-	// Keep track of the current processing block
-	currentProcessBlock := initBlock
+	// Each for is nested inside the preceding clause's successful path.
+	// Exhaustion resumes the enclosing iterator, or exits the outermost loop.
+	tail, edge := initBlock, EdgeNormal
+	resume := exitBlock
+	for _, clause := range node.Children {
+		if clause.Type != parser.NodeComprehension {
+			continue
+		}
+		header := b.createBlock(LabelCompHeader)
+		b.cfg.ConnectBlocks(tail, header, edge)
+		if clause.Iter != nil {
+			header.AddStatement(clause.Iter)
+		}
+		tail, edge = b.createBlock(LabelCompBody), EdgeNormal
+		b.cfg.ConnectBlocks(header, tail, EdgeCondTrue)
+		b.cfg.ConnectBlocks(header, resume, EdgeCondFalse)
+		resume = header
 
-	// Process each for_in_clause (comprehension child)
-	// Comprehensions can have multiple for clauses that nest
-	for _, child := range node.Children {
-		if child.Type == parser.NodeComprehension {
-			// Create loop header block for this iterator
-			headerBlock := b.createBlock(LabelCompHeader)
-			b.cfg.ConnectBlocks(currentProcessBlock, headerBlock, EdgeNormal)
-
-			// Add iterator evaluation to header
-			if child.Iter != nil {
-				headerBlock.AddStatement(child.Iter)
-			}
-
-			// Create body block for element processing
-			bodyBlock := b.createBlock(LabelCompBody)
-
-			// Connect header to body (has more elements)
-			b.cfg.ConnectBlocks(headerBlock, bodyBlock, EdgeCondTrue)
-
-			// Check if there's a filter condition
-			if child.Test != nil {
-				// Create filter block
-				filterBlock := b.createBlock(LabelCompFilter)
-				b.cfg.ConnectBlocks(bodyBlock, filterBlock, EdgeNormal)
-
-				// Add filter test
-				filterBlock.AddStatement(child.Test)
-
-				// Create append block for when filter passes
-				appendBlock := b.createBlock(LabelCompAppend)
-				b.cfg.ConnectBlocks(filterBlock, appendBlock, EdgeCondTrue)
-
-				// Filter false goes back to loop header (skip this element)
-				b.cfg.ConnectBlocks(filterBlock, headerBlock, EdgeCondFalse)
-
-				// Process element generation/transformation
-				if node.Value != nil {
-					if valueNode, ok := node.Value.(*parser.Node); ok {
-						appendBlock.AddStatement(valueNode)
-					}
-				}
-
-				// Loop back to header from append
-				b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
-			} else {
-				// No filter - process element directly in body
-				if node.Value != nil {
-					if valueNode, ok := node.Value.(*parser.Node); ok {
-						bodyBlock.AddStatement(valueNode)
-					}
-				}
-
-				// Create append block
-				appendBlock := b.createBlock(LabelCompAppend)
-				b.cfg.ConnectBlocks(bodyBlock, appendBlock, EdgeNormal)
-
-				// Loop back to header
-				b.cfg.ConnectBlocks(appendBlock, headerBlock, EdgeLoop)
-			}
-
-			// When iterator is exhausted, exit this comprehension level
-			// For nested comprehensions, this continues to next level
-			currentProcessBlock = headerBlock
+		for _, test := range clause.ComprehensionFilters() {
+			filter := b.createBlock(LabelCompFilter)
+			filter.AddStatement(test)
+			b.cfg.ConnectBlocks(tail, filter, edge)
+			b.cfg.ConnectBlocks(filter, header, EdgeCondFalse)
+			tail, edge = filter, EdgeCondTrue
 		}
 	}
 
-	// Connect the last header block to exit when all iterators are exhausted
-	if currentProcessBlock != initBlock {
-		// Find the last header block and connect it to exit
-		b.cfg.ConnectBlocks(currentProcessBlock, exitBlock, EdgeCondFalse)
-	} else {
-		// No comprehension clauses found (shouldn't happen in valid code)
+	if tail == initBlock {
+		// No for clauses (incomplete syntax).
 		b.cfg.ConnectBlocks(initBlock, exitBlock, EdgeNormal)
+	} else {
+		// Emit once, only after every clause succeeds. An unfiltered
+		// innermost loop can evaluate the element directly in its body.
+		appendBlock := b.createBlock(LabelCompAppend)
+		b.cfg.ConnectBlocks(tail, appendBlock, edge)
+		if value, ok := node.Value.(*parser.Node); ok {
+			if edge == EdgeNormal {
+				tail.AddStatement(value)
+			} else {
+				appendBlock.AddStatement(value)
+			}
+		}
+		b.cfg.ConnectBlocks(appendBlock, resume, EdgeLoop)
 	}
-
-	// Continue with exit block
 	b.currentBlock = exitBlock
 }
 

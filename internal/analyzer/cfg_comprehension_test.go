@@ -1,8 +1,11 @@
 package analyzer
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCFGBuilderComprehensions(t *testing.T) {
@@ -473,4 +476,101 @@ print(result)
 			t.Error("Missing comprehension body")
 		}
 	})
+}
+
+func TestComprehensionFilterChain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		expr    string
+		filters [][]string // one list per for clause, from outermost to innermost
+	}{
+		{"single", "[x for x in xs]", [][]string{nil}},
+		{"single filtered", "[x for x in xs if a if b]", [][]string{{"a", "b"}}},
+		{"two loops", "[y for x in xs for y in ys]", [][]string{nil, nil}},
+		{"filtered list", "[y for x in xs if a if b if c for y in ys if d if e]", [][]string{{"a", "b", "c"}, {"d", "e"}}},
+		{"set", "{y for x in xs if a for y in ys}", [][]string{{"a"}, nil}},
+		{"dict", "{x: z for x in xs if a for y in ys for z in zs if b}", [][]string{{"a"}, nil, {"b"}}},
+		{"generator", "(y for x in xs for y in ys if a)", [][]string{nil, {"a"}}},
+		{"async", "[y async for x in xs if a async for y in ys if b]", [][]string{{"a"}, {"b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "def collect(xs, ys, zs):\n    return " + tc.expr
+			if strings.Contains(tc.expr, "async for") {
+				source = "async " + source
+			}
+			cfgs, err := NewCFGBuilder().BuildAll(parseSource(t, source))
+			require.NoError(t, err)
+			assertComprehensionFlow(t, requireCFG(t, cfgs, "collect"), tc.filters)
+		})
+	}
+}
+
+func assertComprehensionFlow(t *testing.T, cfg *CFG, clauses [][]string) {
+	t.Helper()
+	var init, exit *BasicBlock
+	var appends int
+	for _, block := range cfg.Blocks {
+		switch blockBaseLabel(block) {
+		case LabelCompInit:
+			init = block
+		case LabelCompExit:
+			exit = block
+		case LabelCompAppend:
+			appends++
+		}
+	}
+	require.NotNil(t, init)
+	require.NotNil(t, exit)
+	require.Len(t, init.Successors, 1)
+	require.Len(t, exit.Predecessors, 1)
+	require.Equal(t, 1, appends)
+	element := requirePythonNode(t, init.Statements[0]).Value
+	require.NotNil(t, element)
+	next := comprehensionSuccessor(t, init, EdgeNormal)
+	resume := exit
+	wantCC := 1
+	for i, filters := range clauses {
+		header := next
+		require.Equal(t, LabelCompHeader, blockBaseLabel(header))
+		require.Len(t, header.Statements, 1)
+		require.Equal(t, []string{"xs", "ys", "zs"}[i], requirePythonNode(t, header.Statements[0]).Name)
+		require.Len(t, header.Successors, 2)
+		require.Same(t, resume, comprehensionSuccessor(t, header, EdgeCondFalse))
+		body := comprehensionSuccessor(t, header, EdgeCondTrue)
+		require.Equal(t, LabelCompBody, blockBaseLabel(body))
+		require.Len(t, body.Successors, 1)
+		next = comprehensionSuccessor(t, body, EdgeNormal)
+		for _, want := range filters {
+			require.Equal(t, LabelCompFilter, blockBaseLabel(next))
+			require.Len(t, next.Statements, 1)
+			require.Equal(t, want, requirePythonNode(t, next.Statements[0]).Name)
+			require.Len(t, next.Successors, 2)
+			require.Same(t, header, comprehensionSuccessor(t, next, EdgeCondFalse))
+			next = comprehensionSuccessor(t, next, EdgeCondTrue)
+		}
+		if i < len(clauses)-1 {
+			require.Empty(t, body.Statements)
+		} else {
+			statements := slices.Concat(body.Statements, next.Statements)
+			require.Len(t, statements, 1)
+			require.Same(t, element, statements[0])
+		}
+		resume = header
+		wantCC += 1 + len(filters)
+	}
+	require.Equal(t, LabelCompAppend, blockBaseLabel(next))
+	require.Len(t, next.Successors, 1)
+	require.Same(t, resume, comprehensionSuccessor(t, next, EdgeLoop))
+	require.Equal(t, wantCC, CalculateComplexity(cfg).Complexity)
+}
+
+func comprehensionSuccessor(t *testing.T, block *BasicBlock, kind EdgeType) *BasicBlock {
+	t.Helper()
+	for _, edge := range block.Successors {
+		if edge.Type == kind {
+			return edge.To
+		}
+	}
+	t.Fatalf("missing edge %v from %s", kind, block.Label)
+	return nil
 }

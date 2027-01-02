@@ -51,60 +51,33 @@ func traverseForNesting(node *parser.Node, currentDepth int, result *NestingDept
 		return
 	}
 
-	// Check if current node increases nesting level
-	newDepth := currentDepth
+	depth := currentDepth
 	if isNestingNode(node) {
-		newDepth = currentDepth + 1
-
-		// Update max depth if this is deeper
-		if newDepth > result.MaxDepth {
-			result.MaxDepth = newDepth
-			result.DeepestNestingLine = node.Location.StartLine
+		depth++
+		// Structural order need not follow source order (e.g. the element
+		// and filters of a comprehension). Prefer the earliest line on ties.
+		line := node.Location.StartLine
+		earlier := line > 0 && (result.DeepestNestingLine == 0 || line < result.DeepestNestingLine)
+		if depth > result.MaxDepth || (depth == result.MaxDepth && earlier) {
+			result.MaxDepth = depth
+			result.DeepestNestingLine = line
 		}
 	}
 
-	// Traverse body statements (for compound statements)
-	for _, bodyNode := range node.Body {
-		traverseForNesting(bodyNode, newDepth, result)
-	}
-
-	// Traverse else/elif clauses
-	for _, elseNode := range node.Orelse {
-		traverseForNesting(elseNode, newDepth, result)
-	}
-
-	// Traverse exception handlers (for try statements)
-	for _, handler := range node.Handlers {
-		traverseForNesting(handler, newDepth, result)
-	}
-
-	// Traverse finally block
-	for _, finalNode := range node.Finalbody {
-		traverseForNesting(finalNode, newDepth, result)
-	}
-
-	// Traverse regular children (for expressions and other nodes)
-	for _, child := range node.Children {
-		traverseForNesting(child, newDepth, result)
-	}
-
-	// Traverse conditional test expressions (but don't increase depth)
-	if node.Test != nil {
-		traverseForNesting(node.Test, currentDepth, result)
-	}
-
-	// Traverse iterator expressions
-	if node.Iter != nil {
-		traverseForNesting(node.Iter, currentDepth, result)
-	}
-
-	// Handle comprehensions (list/dict/set comprehensions, generator expressions)
-	// These also introduce nesting
-	if isComprehensionNode(node) {
-		// Traverse comprehension elements
-		for _, arg := range node.Args {
-			traverseForNesting(arg, newDepth, result)
+	// Use the same deduplicated children as other AST metrics, including
+	// expressions in Value, arguments, keywords and operator operands.
+	for _, child := range node.GetChildren() {
+		childDepth := depth
+		if child == node.Test || child == node.Iter {
+			// A condition or iterable isn't nested in the body it controls.
+			childDepth = currentDepth
+			// An elif is reached via Orelse at the body's depth, but
+			// its test belongs at the same depth as the original if test.
+			if node.Type == parser.NodeElifClause && childDepth > 0 {
+				childDepth--
+			}
 		}
+		traverseForNesting(child, childDepth, result)
 	}
 }
 

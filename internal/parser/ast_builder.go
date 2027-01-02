@@ -508,6 +508,8 @@ func (b *ASTBuilder) buildTryStatement(tsNode *sitter.Node) *Node {
 		child := tsNode.Child(i)
 		if child != nil && (child.Type() == "except_clause" || child.Type() == "except_group_clause") {
 			if handler := b.buildExceptHandler(child); handler != nil {
+				node.IsTryStar = isGroupClause(child)
+				handler.Parent = node
 				node.Handlers = append(node.Handlers, handler)
 			}
 		}
@@ -548,15 +550,35 @@ func (b *ASTBuilder) buildTryStatement(tsNode *sitter.Node) *Node {
 	return node
 }
 
+// An unparenthesized match subject has one "subject" field per item.
+// Only a direct comma creates a tuple, including the singleton "match x,:".
+func (b *ASTBuilder) buildMatchSubject(stmt *sitter.Node) *Node {
+	if firstChildOfType(stmt, ",") == nil {
+		return b.buildNode(b.getChildByFieldName(stmt, "subject"))
+	}
+	tuple := NewNode(NodeTuple)
+	for i := 0; i < int(stmt.ChildCount()); i++ {
+		part := stmt.Child(i)
+		if stmt.FieldNameForChild(i) == "subject" {
+			if len(tuple.Children) == 0 {
+				tuple.Location = b.getLocation(part)
+			}
+			tuple.AddChild(b.buildTupleItem(part))
+		} else if part.Type() != "," {
+			continue
+		}
+		end := part.EndPoint()
+		tuple.Location.EndLine, tuple.Location.EndCol = int(end.Row)+1, int(end.Column)
+	}
+	return tuple
+}
+
 // buildMatchStatement builds a match statement node (Python 3.10+)
 func (b *ASTBuilder) buildMatchStatement(tsNode *sitter.Node) *Node {
 	node := NewNode(NodeMatch)
 	node.Location = b.getLocation(tsNode)
 
-	// Get subject
-	if subject := b.getChildByFieldName(tsNode, "subject"); subject != nil {
-		node.Test = b.buildNode(subject)
-	}
+	node.Test = b.buildMatchSubject(tsNode)
 
 	// Get cases
 	if body := b.getChildByFieldName(tsNode, "body"); body != nil {
@@ -1201,12 +1223,58 @@ func (b *ASTBuilder) buildTuple(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child != nil && child.Type() != "(" && child.Type() != ")" && child.Type() != "," {
-			node.AddChild(b.buildNode(child))
+		if child != nil && child.IsNamed() && !b.isTrivia(child) {
+			node.AddChild(b.buildTupleItem(child))
 		}
 	}
 
 	return node
+}
+
+func (b *ASTBuilder) buildTupleItem(item *sitter.Node) *Node {
+	// In a bare match subject tree-sitter attaches the star of *f(x)
+	// to f alone. Unpacking applies to the complete expression.
+	expr := b.buildNode(item)
+	if int(item.StartByte()) >= len(b.source) || b.source[item.StartByte()] != '*' {
+		return expr
+	}
+	if operand := unpackedOperand(expr); operand != nil {
+		star := NewNode(NodeStarred)
+		star.Location = b.getLocation(item)
+		star.AddChild(operand)
+		return star
+	}
+	return expr
+}
+
+// Remove the leading list_splat and restore the operand's own start column.
+func unpackedOperand(expr *Node) *Node {
+	if expr == nil {
+		return nil
+	}
+	if expr.Type == "list_splat" && len(expr.Children) == 2 {
+		return expr.Children[1]
+	}
+	var prefix *Node
+	switch expr.Type {
+	case NodeCall, NodeAttribute, NodeSubscript:
+		prefix, _ = expr.Value.(*Node)
+	case NodeBinOp:
+		prefix = expr.Left
+	default:
+		return nil
+	}
+	operand := unpackedOperand(prefix)
+	if operand == nil {
+		return nil
+	}
+	if expr.Type == NodeBinOp {
+		expr.Left = operand
+	} else {
+		expr.Value = operand
+	}
+	expr.Location.StartLine, expr.Location.StartCol = operand.Location.StartLine, operand.Location.StartCol
+	return expr
 }
 
 // buildDict builds a dictionary node
@@ -1217,7 +1285,14 @@ func (b *ASTBuilder) buildDict(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child != nil && child.Type() == "pair" {
+		if child == nil {
+			continue
+		}
+		switch child.Type() {
+		case "dictionary_splat":
+			// Keep **expr intact, as in a call, at its position among the pairs.
+			node.AddChild(b.buildNode(child))
+		case "pair":
 			if key := b.getChildByFieldName(child, "key"); key != nil {
 				node.AddChild(b.buildNode(key))
 			}
@@ -1282,23 +1357,14 @@ func (b *ASTBuilder) buildGeneratorExp(tsNode *sitter.Node) *Node {
 
 // buildComprehension extracts comprehension parts
 func (b *ASTBuilder) buildComprehension(tsNode *sitter.Node, node *Node) {
-	// Extract the body (the expression being generated)
-	childCount := int(tsNode.ChildCount())
-	if childCount > 0 {
-		firstChild := tsNode.Child(0)
-		// Skip opening bracket/brace
-		if firstChild != nil && firstChild.Type() != "[" && firstChild.Type() != "{" && firstChild.Type() != "(" {
-			node.Value = b.buildNode(firstChild)
-		} else if childCount > 1 {
-			// Body is likely the second child after opening bracket
-			bodyChild := tsNode.Child(1)
-			if bodyChild != nil && bodyChild.Type() != "for_in_clause" {
-				node.Value = b.buildNode(bodyChild)
-			}
-		}
+	// Leading comments and explicit line continuations are also children.
+	// The grammar identifies the element (or dict key/value pair) directly.
+	if body := b.getChildByFieldName(tsNode, "body"); body != nil {
+		node.Value = b.buildNode(body)
 	}
 
 	// Process for_in_clauses and if_clauses
+	childCount := int(tsNode.ChildCount())
 	var currentComp *Node
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
@@ -1350,7 +1416,9 @@ func (b *ASTBuilder) buildComprehension(tsNode *sitter.Node, node *Node) {
 			// Extract the condition expression
 			for j := 0; j < int(child.ChildCount()); j++ {
 				subChild := child.Child(j)
-				if subChild != nil && subChild.Type() != "if" {
+				if subChild != nil && subChild.Type() != "if" && !b.isTrivia(subChild) {
+					// Each successive filter belongs to the most recent for.
+					currentComp.AddChild(currentComp.Test)
 					currentComp.Test = b.buildNode(subChild)
 					break
 				}
@@ -1941,13 +2009,17 @@ func (b *ASTBuilder) buildExceptHandler(tsNode *sitter.Node) *Node {
 	childCount := int(tsNode.ChildCount())
 	for i := 0; i < childCount; i++ {
 		child := tsNode.Child(i)
-		if child == nil {
+		if child == nil || b.isTrivia(child) {
 			continue
 		}
 		switch child.Type() {
-		case "as_pattern":
-			// Exception type and optional name
-			if exType := b.getChildByFieldName(child, "type"); exType != nil {
+		case "as_pattern", "list_splat":
+			// Only the alias has a field name in tree-sitter-python.
+			exType := child.NamedChild(0)
+			if exType != nil && exType.Type() == "list_splat" {
+				exType = exType.NamedChild(0)
+			}
+			if exType != nil {
 				types = append(types, b.buildNode(exType))
 			}
 			if alias := b.getChildByFieldName(child, "alias"); alias != nil {

@@ -3,6 +3,8 @@ package parser
 import (
 	"context"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestASTBuilder(t *testing.T) {
@@ -852,6 +854,85 @@ func TestComprehensionIteratorAndTargetFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestComprehensionBodyAfterComment(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		kind         NodeType
+		names        []string
+	}{
+		{"list", "[# comment\n value for value in data]", NodeListComp, []string{"value"}},
+		{"set", "{# comment\n transform(x) for x in data}", NodeSetComp, []string{"transform", "x"}},
+		{"dict", "{# first\n # second\n key: # pair\n value for key, value in data}", NodeDictComp, []string{"key", "value"}},
+		{"generator", "(# comment\n value for value in data)", NodeGeneratorExp, []string{"value"}},
+		{"generator argument", "max(# comment\n value for value in data)", NodeGeneratorExp, []string{"value"}},
+		{"continuation", "[\\\n value for value in data]", NodeListComp, []string{"value"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := New().Parse(context.Background(), []byte(tc.source))
+			require.NoError(t, err)
+			expressions := parsed.AST.FindByType(tc.kind)
+			require.Len(t, expressions, 1)
+			body, ok := expressions[0].Value.(*Node)
+			require.True(t, ok)
+			require.Same(t, expressions[0], body.Parent)
+			require.ElementsMatch(t, tc.names, collectNameLeaves(body))
+		})
+	}
+}
+
+func TestDictionaryUnpackingTraversal(t *testing.T) {
+	const source = `result = {first: one, **defaults, second: two, **(extra if active else fallback), **last}`
+	parsed, err := New().Parse(context.Background(), []byte(source))
+	require.NoError(t, err)
+	for _, root := range []*Node{parsed.AST, parsed.AST.Copy(), CloneNode(parsed.AST)} {
+		dicts := root.FindByType(NodeDict)
+		require.Len(t, dicts, 1)
+		dict := dicts[0]
+		children := dict.GetChildren()
+		require.Len(t, children, 7)
+		for i, child := range children {
+			require.Same(t, dict, child.Parent)
+			require.Same(t, dict.Children[i], child)
+		}
+		for i, name := range map[int]string{0: "first", 1: "one", 3: "second", 4: "two"} {
+			require.Equal(t, name, children[i].Name)
+		}
+		require.Equal(t, []string{"defaults"}, collectNameLeaves(children[2]))
+		require.Len(t, children[5].FindByType(NodeIfExp), 1)
+		require.ElementsMatch(t, []string{"extra", "active", "fallback"}, collectNameLeaves(children[5]))
+		require.Equal(t, []string{"last"}, collectNameLeaves(children[6]))
+		require.Len(t, dict.FindByType(NodeName), 9)
+	}
+}
+
+func TestComprehensionFilterTraversal(t *testing.T) {
+	const source = `[x for x in xs if first if # check another condition
+    second if third for y in ys if fourth if fifth]`
+	result, err := New().Parse(context.Background(), []byte(source))
+	require.NoError(t, err)
+	original := result.AST.FindByType(NodeComprehension)
+	for _, tree := range []*Node{result.AST, result.AST.Copy(), CloneNode(result.AST)} {
+		clauses := tree.FindByType(NodeComprehension)
+		require.Len(t, clauses, 2)
+		for i, want := range [][]string{{"x", "first", "second", "third", "xs"}, {"y", "fourth", "fifth", "ys"}} {
+			clause := clauses[i]
+			require.Equal(t, want, collectNameLeaves(clause))
+			children := clause.GetChildren()
+			require.Len(t, children, len(want))
+			filters := clause.ComprehensionFilters()
+			require.Len(t, filters, len(want)-2)
+			require.Same(t, clause.Test, filters[len(filters)-1])
+			for j, filter := range filters {
+				require.Same(t, filter, children[j+1])
+				require.Same(t, clause, filter.Parent)
+				if tree != result.AST {
+					require.NotSame(t, original[i].ComprehensionFilters()[j], filter)
+				}
+			}
+		}
 	}
 }
 

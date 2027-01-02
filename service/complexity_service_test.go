@@ -980,3 +980,70 @@ func TestComplexityService_ResponseMetadata(t *testing.T) {
 	// Verify config is present
 	assert.NotNil(t, response.Config)
 }
+
+func TestComplexityService_CyclomaticRevision(t *testing.T) {
+	ctx := context.Background()
+	service := NewComplexityService()
+	path := createTestFile(t, t.TempDir(), "orders.py", "def ready(xs):\n    return {**{x.id: x for x in xs if x.paid if x.packed}}\n")
+	req := newDefaultComplexityRequest(path)
+	regular, err := service.Analyze(ctx, req)
+	require.NoError(t, err)
+	single, err := service.AnalyzeFile(ctx, path, req)
+	require.NoError(t, err)
+	snapshot := BuildProjectSnapshot(ctx, req.Paths)
+	cached, err := service.AnalyzeSnapshot(ctx, snapshot, req)
+	require.NoError(t, err)
+	req.MinComplexity = 10
+	filtered, err := service.AnalyzeSnapshot(ctx, snapshot, req)
+	require.NoError(t, err)
+	require.Empty(t, filtered.Functions)
+
+	for name, response := range map[string]*domain.ComplexityResponse{
+		"regular": regular, "single": single, "snapshot": cached, "filtered": filtered,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, 4, response.Summary.MaxComplexity)
+			raw, err := json.Marshal(domain.AnalyzeResponse{SchemaVersion: domain.AnalyzeSchemaVersion, Complexity: response})
+			require.NoError(t, err)
+			var report struct {
+				Schema     int `json:"schema_version"`
+				Complexity struct {
+					Revision int `json:"cyclomatic_revision"`
+					Nesting  int `json:"nesting_revision"`
+				} `json:"complexity"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &report))
+			require.Equal(t, 2, report.Schema)
+			require.Equal(t, 6, report.Complexity.Revision)
+			require.Equal(t, 4, report.Complexity.Nesting)
+		})
+	}
+}
+
+func TestComplexityService_UnknownCyclomaticRevision(t *testing.T) {
+	var legacy domain.ComplexityResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"version":"dev","functions":[]}`), &legacy))
+	ctx := context.Background()
+	empty, err := NewComplexityService().AnalyzeSnapshot(ctx, BuildProjectSnapshot(ctx, nil), newDefaultComplexityRequest())
+	require.NoError(t, err)
+	for _, response := range []*domain.ComplexityResponse{&legacy, empty} {
+		raw, err := json.Marshal(response)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "cyclomatic_revision")
+		require.NotContains(t, string(raw), "nesting_revision")
+	}
+}
+
+func TestComplexityService_NestingInReturnValue(t *testing.T) {
+	path := createTestFile(t, t.TempDir(), "orders.py", "def totals(rows):\n    return [\n        sum(v for v in row)\n        for row in rows\n    ]\n")
+	req := newDefaultComplexityRequest(path)
+	req.NestingDepthThreshold = 1
+	report, err := NewComplexityService().Analyze(context.Background(), req)
+	require.NoError(t, err)
+	fn := findFunctionComplexity(report.Functions, "totals")
+	require.NotNil(t, fn)
+	require.Equal(t, 3, fn.Metrics.Complexity)
+	require.Equal(t, 2, fn.Metrics.NestingDepth)
+	require.Equal(t, 3, fn.Metrics.DeepestNestingLine)
+	require.Equal(t, domain.RiskLevelHigh, fn.RiskLevel)
+}

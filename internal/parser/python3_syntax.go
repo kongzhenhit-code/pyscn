@@ -33,6 +33,42 @@ func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 		return "the exec statement (Python 3 requires exec(...))"
 	case "<>":
 		return "the <> operator (Python 3 requires !=)"
+	case "match_statement":
+		// A starred subject must unpack into a tuple. Parentheses alone
+		// cannot make (*items) an expression, even beside another item.
+		hasComma := firstChildOfType(tsNode, ",") != nil
+		for i := 0; i < int(tsNode.ChildCount()); i++ {
+			if tsNode.FieldNameForChild(i) != "subject" {
+				continue
+			}
+			part := tsNode.Child(i)
+			tuple := hasComma
+			for part != nil && part.Type() == "parenthesized_expression" {
+				tuple = false
+				part = part.NamedChild(0)
+				for part != nil && part.IsExtra() {
+					part = part.NextNamedSibling()
+				}
+			}
+			if !tuple && part != nil && int(part.StartByte()) < len(source) && source[part.StartByte()] == '*' {
+				return "a starred match subject without a comma"
+			}
+		}
+	case "try_statement":
+		var ordinary, grouped bool
+		for i := 0; i < int(tsNode.ChildCount()); i++ {
+			clause := tsNode.Child(i)
+			if clause.Type() == "except_clause" || clause.Type() == "except_group_clause" {
+				if isGroupClause(clause) {
+					grouped = true
+				} else {
+					ordinary = true
+				}
+			}
+		}
+		if ordinary && grouped {
+			return "mixing except and except* in the same try statement"
+		}
 	case "except_clause", "except_group_clause":
 		// An unparenthesized exception list is allowed since PEP 758, but never
 		// together with `as`, which the grammar nests as an as_pattern.
@@ -127,6 +163,19 @@ func isLegacyOctal(text string) bool {
 func isBracketlessExceptListError(errNode *sitter.Node) bool {
 	parent := errNode.Parent()
 	return parent != nil && (parent.Type() == "except_clause" || parent.Type() == "except_group_clause") && invalidExceptHeader(parent) == ""
+}
+
+// With a space in "except * E", tree-sitter can parse the star as a
+// list_splat, optionally inside the type-and-alias as_pattern.
+func isGroupClause(clause *sitter.Node) bool {
+	if clause.Type() == "except_group_clause" {
+		return true
+	}
+	first := clause.NamedChild(0)
+	if first != nil && first.Type() == "as_pattern" {
+		first = first.NamedChild(0)
+	}
+	return first != nil && first.Type() == "list_splat"
 }
 
 // invalidExceptHeader reports why the header of the except_clause is not a

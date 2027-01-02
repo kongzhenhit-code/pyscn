@@ -209,7 +209,13 @@ The try handler creates:
 
 The `exceptionStack` tracks nesting so that `raise`, `break`, `continue`, and `return` inside try blocks properly route through `finally` blocks before reaching their destination.
 
+For [exception groups (PEP 654)](https://peps.python.org/pep-0654/), the parser marks the try node with `IsTryStar`. Different subgroups can run multiple `except*` handlers in source order. After a handler, a chain of dispatch blocks lets the remaining exceptions enter or skip each later handler. A new exception raised inside a handler does not re-enter that handler. The graph approximates possible paths without tracking individual exception types, exact subgroup membership or the final merging of unhandled and newly raised exceptions. It cannot establish which exceptions were caught at runtime.
+
+Use the usual `except* (A, B) as errors:` spelling for a group of types. The bundled grammar can reject a separated star before a parenthesized tuple, such as `except * (A, B):`.
+
 #### Match Statement Handling (Python 3.10+)
+
+Following [PEP 634](https://peps.python.org/pep-0634/#match-semantics), a comma-separated subject forms a single tuple, even in `match value,:`. The analyzer visits its items from left to right before the cases. Commas inside a call do not create another tuple. For starred literals that the bundled grammar rejects, use a parenthesized tuple such as `match (key, *[x for x in values]):`.
 
 Each `case` clause creates a separate block connected from the match evaluation block via `EdgeCondTrue`. A fallback `EdgeCondFalse` connects to the merge block for the no-match scenario.
 
@@ -249,7 +255,7 @@ When the CFG has its original AST node, user-facing statement counters are deriv
 |---|---|
 | `IfStatements` | `if` / `elif` syntax nodes |
 | `LoopStatements` | `for`, `async for`, and `while` syntax nodes |
-| `ExceptionHandlers` | `except` clauses |
+| `ExceptionHandlers` | `except` and `except*` clauses |
 | `SwitchCases` | `match` cases |
 
 For parser-backed CFGs, Python AST metrics replace the synthetic single match decision with the actual number of `case` clauses and retain per-`except` counting. CFG-only callers use the core edge breakdown. This preserves pyscn's established output while sharing the language-neutral graph computation.
@@ -271,7 +277,7 @@ The following table maps Python syntax to how it affects the complexity count:
 | `if` / `elif` | `EdgeCondTrue` + `EdgeCondFalse` | +1 per condition |
 | `for` / `async for` | `EdgeCondTrue` + `EdgeCondFalse` + `EdgeLoop` | +1 (loop condition) |
 | `while` | `EdgeCondTrue` + `EdgeCondFalse` + `EdgeLoop` | +1 (loop condition) |
-| `except` clause | `EdgeException` from try block | +1 per handler |
+| `except` or `except*` clause | `EdgeException` from try block | +1 per handler |
 | `match` / `case` | `EdgeCondTrue` per case | +1 per case (via switchCases counter) |
 | Conditional expression (`a if c else b`) | Not modeled in CFG | +1 each, counted from the AST wherever it appears (return values, assignments, call arguments, nested conditional expressions, lambda bodies) |
 | `and` / `or` | Not directly modeled in CFG | Not counted (short-circuit not modeled) |
@@ -283,17 +289,70 @@ The following table maps Python syntax to how it affects the complexity count:
 | `raise` | `EdgeException` to handlers/exit | 0 (terminates path) |
 | Comprehension (`[x for ...]`) | Implicit loop in CFG only when it is the direct value of a statement | +1 per `for` clause; +1 per `if` filter, counted from the AST wherever it appears (call arguments, loop iterables, conditions, nested comprehensions, lambda bodies) |
 
+For example, this function has cyclomatic complexity 4. The base path, one loop and two successive filters each contribute one.
+
+```python
+def available(orders):
+    return [order for order in orders if order.paid if order.in_stock]
+```
+
+A conditional expression or another comprehension in either filter contributes its own decisions. Counting revision 2 started including every filter on a loop.
+
+Revision 3 also visits each unpacked mapping in a dictionary literal. In the function below, the base path, conditional expression, loop and two filters give a cyclomatic complexity of 5. The `**` operators themselves add no decisions.
+
+```python
+def combine(defaults, enabled, orders):
+    return {**(defaults if enabled else {}), **{o.id: o for o in orders if o.paid if o.in_stock}}
+```
+
+Revision 4 preserves the element of a list, set or dictionary comprehension or generator expression after leading comments and line continuations. The comments themselves add no decisions. For example, the dictionary below contributes one loop and the nested list contributes a second loop and a filter.
+
+```python
+def group(rows):
+    return {
+        # Keep the active entries.
+        key: [item for item in items if item.active]
+        for key, items in rows
+    }
+```
+
+Revision 5 counts each `except*` handler once and includes decisions in its body. It also retains the type expression in handlers with an `as` binding. A tuple of types, or an unparenthesized list allowed by [PEP 758](https://peps.python.org/pep-0758/), still counts as one handler. In this example the base path, two handlers, one loop and one condition give a complexity of 5.
+
+```python
+def process(run, log):
+    try:
+        run()
+    except* ValueError as batch:
+        for error in batch.exceptions:
+            if error.args:
+                log(error)
+    except* OSError:
+        log("I/O failed")
+```
+
+Revision 6 includes all items in a match subject without parentheses. With a single case, `match key, x if ready else y:` has complexity 3 (base, conditional expression, case), the same as `match (key, x if ready else y):`. The commas themselves add no decisions. Cognitive complexity also visits the subject before the cases.
+
+When comparing code versions, rescan both with the same analyzer. Reports with different `complexity.cyclomatic_revision` values use different counting rules, so even unchanged code can appear to regress.
+
 **Note**: Boolean operators (`and`/`or`) introduce short-circuit evaluation in Python, but the current implementation does not model them as separate CFG branches. This is a deliberate simplification; the complexity impact of short-circuit operators is typically modest and adding CFG branches for them would inflate scores beyond standard McCabe values.
 
 ### Nesting Depth
 
 In addition to cyclomatic complexity, pyscn calculates the maximum nesting depth for each execution scope via `CalculateMaxNestingDepth` (`internal/analyzer/nesting_depth.go`). This traverses the owned AST scope (not the CFG) and increments depth for each nesting construct:
 
-- `if`, `elif`, `for`, `async for`, `while`, `with`, `async with`
-- `try`, `except` handler, `match`, `case`
+- `if`, `for`, `async for`, `while`, `with`, `async with`
+- `try`, `match`, `case`
 - `lambda`, list/dict/set comprehensions, generator expressions
 
-The `else` clause does not add nesting depth (it is at the same level as the corresponding `if`/`for`/`while`).
+An `elif`, `else`, `except` or `finally` arm adds no extra level. A statement's test and iterator expressions use the depth before the statement's own increment. An `elif` test shares the depth of the initial `if` test. An explicit `if` inside an `else` body is a nested statement. Each comprehension counts once regardless of the number of clauses. Nested function and class definitions belong to separate scopes.
+
+Nesting revision 2 follows expressions through assignments, returns, calls and other AST fields. For example, `return [sum(v for v in row) for row in rows]` has depth 2 because the generator is inside the list comprehension. When multiple constructs reach the maximum depth, `deepest_nesting_line` reports the earliest source line.
+
+Nesting revision 3 visits the restored exception subtrees. Each `except*` suite shares the depth of the try body, so the example above reaches depth 3 at `if error.args`.
+
+Nesting revision 4 visits all match subject items at the surrounding depth, before entering the match body.
+
+The report field `complexity.nesting_revision` tracks this change independently of `complexity.cyclomatic_revision`. Older reports may omit it. Rescan both versions with the same analyzer before comparing depth or risk levels.
 
 ### Function Length (SLOC)
 

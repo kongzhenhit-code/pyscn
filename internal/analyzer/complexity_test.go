@@ -535,6 +535,12 @@ func TestCalculateComplexity_ComprehensionsCountWherePlaced(t *testing.T) {
 		{"loop iterable", "def f(xs):\n    for y in [x for x in xs if x]:\n        print(y)\n", 4},
 		{"condition", "def f(xs):\n    if [x for x in xs if x]:\n        return 1\n    return 0\n", 4},
 		{"nested", "def f(rows):\n    return [[c for c in r if c] for r in rows]\n", 4},
+		{"successive filters", "def f(xs):\n    return [x for x in xs if x if x.ready]\n", 4},
+		{"wrapped filters", "def f(xs):\n    return len({x for x in xs if x if x.ready})\n", 4},
+		{"generator filters", "def f(xs):\n    return any(x for x in xs if x if x.ready)\n", 4},
+		{"filters on both loops", "def f(rows):\n    return {c: r for r in rows if r if r.ok for c in r if c if c.ok}\n", 7},
+		{"conditional filters", "def f(a,b,c):\n    return [(a if c else b) for x in a if (a if c else b) if (a if c else b)]\n", 7},
+		{"nested filter", "def f(rows):\n    return [r for r in rows if any(x for x in r if x if x.ok) if r.ok]\n", 7},
 		{"multiple for clauses", "def f(rows):\n    return {c: r for r in rows for c in r if c}\n", 4},
 		{"lambda body", "def f(xs):\n    g = lambda: [x for x in xs if x]\n    return g\n", 3},
 		{"yield from", "def f(xs):\n    yield from [x for x in xs if x]\n", 3},
@@ -546,6 +552,52 @@ func TestCalculateComplexity_ComprehensionsCountWherePlaced(t *testing.T) {
 			res := calculateFunctionComplexityForSource(t, tt.source, "f")
 			if res.Complexity != tt.want {
 				t.Fatalf("Complexity = %d, want %d", res.Complexity, tt.want)
+			}
+		})
+	}
+}
+
+func TestCalculateComplexity_ComprehensionComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, expression     string
+		cc, cognitive, depth int
+	}{
+		{"dictionary in keyword", "dict(result={ # mapping\n k: [v for v in row if v] for k, row in data})", 4, 0, 2},
+		{"list", "[ # comment\n x if x else 0 for x in data]", 3, 1, 1},
+		{"set", "{ # comment\n x if x else 0 for x in data}", 3, 1, 1},
+		{"generator", "sum( # comment\n x if x else 0 for x in data)", 3, 1, 1},
+		{"async clauses", "[ # comment\n [v for v in row if v] async for row in data if row for x in row if x]", 7, 0, 2},
+		{"clause comments", "[x for # target\n        x in # iterable\n        data if # test\n        x # next filter\n        if (x if x else 0)]", 5, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := calculateFunctionComplexityForSource(t, "async def f(data):\n    return "+tc.expression+"\n", "f")
+			if got.Complexity != tc.cc || got.CognitiveComplexity != tc.cognitive || got.NestingDepth != tc.depth {
+				t.Fatalf("cc, cognitive, depth = %d, %d, %d; want %d, %d, %d", got.Complexity, got.CognitiveComplexity, got.NestingDepth, tc.cc, tc.cognitive, tc.depth)
+			}
+		})
+	}
+}
+
+func TestCalculateComplexity_DictionaryUnpacking(t *testing.T) {
+	cases := []struct {
+		name, expression string
+		want             int
+	}{
+		{"plain", "{a: b, **c}", 1},
+		{"conditional", "{**(a if b else c)}", 2},
+		{"successive filters", "{**{n:n for n in a if n if b}}", 4},
+		{"mixed", "{(a if b else c): (b if c else a), **(a if c else b), **(b if a else c)}", 5},
+		{"nested mapping", "{**{**{k: (v if b else c) for k, v in a if k if v}}}", 5},
+		{"inside comprehension", "[{**(row if b else c)} for row in a if row]", 4},
+		{"inside lambda", "lambda: {**(a if b else c)}", 2},
+		{"call argument", "dict(**(a if b else c))", 2},
+		{"nested call", "dict(**{**(a if b else c)})", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := calculateFunctionComplexityForSource(t, "def f(a,b,c):\n    return "+tc.expression+"\n", "f")
+			if res.Complexity != tc.want {
+				t.Fatalf("Complexity = %d, want %d", res.Complexity, tc.want)
 			}
 		})
 	}
