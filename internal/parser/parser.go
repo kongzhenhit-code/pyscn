@@ -33,7 +33,7 @@ type ParseResult struct {
 
 // Parse parses Python source code and returns the AST
 func (p *Parser) Parse(ctx context.Context, source []byte) (*ParseResult, error) {
-	tree, err := p.parser.ParseCtx(ctx, nil, source)
+	tree, err := p.parseTree(ctx, source)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse source: %w", err)
 	}

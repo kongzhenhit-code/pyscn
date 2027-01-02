@@ -168,12 +168,12 @@ func (b *ASTBuilder) buildNode(tsNode *sitter.Node) *Node {
 	case "integer", "float", "true", "false", "none":
 		return b.buildConstant(tsNode)
 	case "string":
-		if b.stringHasInterpolation(tsNode) {
+		if isTemplate(tsNode, b.source) || b.stringHasInterpolation(tsNode) {
 			return b.buildFormattedString(tsNode)
 		}
 		return b.buildConstant(tsNode)
 	case "concatenated_string":
-		if b.hasStringInterpolation(tsNode) {
+		if isTemplate(tsNode, b.source) || b.hasStringInterpolation(tsNode) {
 			return b.buildFormattedString(tsNode)
 		}
 		return b.buildConstant(tsNode)
@@ -1451,9 +1451,12 @@ func (b *ASTBuilder) buildConstant(tsNode *sitter.Node) *Node {
 	return node
 }
 
-// buildFormattedString builds a formatted string (f-string) node
+// Templates and f-strings share syntax but produce different values.
 func (b *ASTBuilder) buildFormattedString(tsNode *sitter.Node) *Node {
 	node := NewNode(NodeJoinedStr)
+	if isTemplate(tsNode, b.source) {
+		node.Type = NodeTemplateStr
+	}
 	node.Location = b.getLocation(tsNode)
 	b.addFormattedStringChildren(node, tsNode)
 	return node
@@ -1469,14 +1472,18 @@ func (b *ASTBuilder) addFormattedStringChildren(node *Node, tsNode *sitter.Node)
 
 		switch child.Type() {
 		case "interpolation":
-			node.AddChild(b.buildFormattedValue(child))
+			field := b.buildFormattedValue(child)
+			if node.Type == NodeTemplateStr {
+				field.Type = NodeInterpolation
+			}
+			node.AddChild(field)
 		case "string_content":
 			strNode := NewNode(NodeConstant)
 			strNode.Location = b.getLocation(child)
 			strNode.Value = b.getNodeText(child)
 			node.AddChild(strNode)
 		case "string", "concatenated_string", "formatted_string":
-			if b.hasStringInterpolation(child) {
+			if node.Type == NodeTemplateStr || b.hasStringInterpolation(child) {
 				b.addFormattedStringChildren(node, child)
 			} else {
 				node.AddChild(b.buildConstant(child))

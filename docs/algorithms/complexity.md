@@ -58,6 +58,12 @@ parser.SetLanguage(python.GetLanguage())
 
 Parsing is invoked via `Parser.Parse(ctx, source)`, which returns a `ParseResult` containing the tree-sitter tree, root node, source bytes, and the converted internal AST.
 
+### Python 3.14 template strings
+
+The parser recognizes [PEP 750 template strings](https://peps.python.org/pep-0750/) such as `t"{left if ready else right}"`. The conditional adds one decision. Literal text, including doubled braces, adds none. An empty template is still a `TemplateStr`. Its fields are `Interpolation` nodes, distinct from the `JoinedStr` and `FormattedValue` nodes of an f-string. Adjacent templates may be combined, while mixing a template and a plain string by adjacency is a syntax error.
+
+The pinned scanner predates template strings. When the initial parse has syntax errors, the parser can retry the shared replacement-field grammar on a same-length copy. Only recognized template prefixes are needed for the final parse. The AST, source text and byte positions refer to the original input. This is structural analysis. It does not execute expressions, render templates or implement all of CPython's compile-time checks.
+
 ### AST Conversion
 
 The `ASTBuilder` (`internal/parser/ast_builder.go`) recursively maps tree-sitter node types to internal `parser.Node` types. Each tree-sitter node type has a dedicated builder method:

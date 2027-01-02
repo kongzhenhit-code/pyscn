@@ -61,6 +61,8 @@ const (
 	NodeCall           NodeType = "Call"
 	NodeFormattedValue NodeType = "FormattedValue"
 	NodeJoinedStr      NodeType = "JoinedStr"
+	NodeTemplateStr    NodeType = "TemplateStr"
+	NodeInterpolation  NodeType = "Interpolation"
 	NodeConstant       NodeType = "Constant"
 	NodeEllipsis       NodeType = "ellipsis" // tree-sitter's type for a bare `...` statement
 	NodeAttribute      NodeType = "Attribute"
@@ -333,7 +335,7 @@ func (n *Node) IsExpression() bool {
 	case NodeBoolOp, NodeNamedExpr, NodeBinOp, NodeUnaryOp, NodeLambda,
 		NodeIfExp, NodeDict, NodeSet, NodeListComp, NodeSetComp, NodeDictComp,
 		NodeGeneratorExp, NodeAwait, NodeYield, NodeYieldFrom, NodeCompare,
-		NodeCall, NodeFormattedValue, NodeJoinedStr, NodeConstant,
+		NodeCall, NodeFormattedValue, NodeJoinedStr, NodeTemplateStr, NodeInterpolation, NodeConstant,
 		NodeAttribute, NodeSubscript, NodeStarred, NodeName, NodeList,
 		NodeTuple, NodeSlice:
 		return true

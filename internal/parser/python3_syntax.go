@@ -46,7 +46,22 @@ func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 		if firstChildOfType(tsNode, "expression_list") != nil {
 			return "raise with a comma-separated argument list (Python 3 requires raise Exc(msg))"
 		}
+	case "concatenated_string":
+		return invalidStringGroup(tsNode, source)
+	case "type_conversion":
+		switch tsNode.Content(source) {
+		case "!a", "!s", "!r":
+		default:
+			return "an invalid conversion in a replacement field"
+		}
+	case "interpolation", "format_expression":
+		if expr := tsNode.ChildByFieldName("expression"); expr != nil && expr.Type() == "lambda" {
+			return "an unparenthesized lambda in a replacement field"
+		}
 	case "string":
+		if isTemplate(tsNode, source) {
+			return invalidTemplate(tsNode, source)
+		}
 		if start := tsNode.Child(0); start != nil && start.Content(source) == "`" {
 			return "backtick repr (Python 3 requires repr(...))"
 		}
