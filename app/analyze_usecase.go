@@ -51,6 +51,9 @@ type AnalyzeUseCaseConfig struct {
 
 	ConfigFile string
 	Verbose    bool
+
+	// SelectionWarnings is optional CLI output, independent of the report.
+	SelectionWarnings io.Writer
 }
 
 // AnalyzeRequestOverrides contains request-scoped values that take precedence
@@ -457,11 +460,10 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	}
 
 	// Validate and collect files using configured patterns
-	analysisFiles, err := uc.fileReader.CollectPythonFiles(
-		paths,
-		executionCfg.Recursive,
-		executionCfg.IncludePatterns,
-		executionCfg.ExcludePatterns,
+	reader, projectRoot := service.ResolveProjectReader(uc.fileReader, paths, executionCfg.ProjectRoot)
+	selection := executionCfg.PythonFileSelection()
+	analysisFiles, scanScope, err := service.CollectPythonFilesWithInputs(
+		reader, paths, executionCfg.Recursive, selection,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect Python files: %w", err)
@@ -469,18 +471,19 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 
 	moduleFiles := analysisFiles
 	if uc.needsModuleGraph(useCaseCfg) {
-		moduleSelection := executionCfg.PythonFileSelection().ForModules()
-		moduleFiles, err = uc.fileReader.CollectPythonFiles(
+		selection = selection.ForModules()
+		moduleFiles, err = reader.CollectPythonFiles(
 			paths,
 			executionCfg.Recursive,
-			moduleSelection.IncludePatterns,
-			moduleSelection.ExcludePatterns,
+			selection.IncludePatterns,
+			selection.ExcludePatterns,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to collect Python modules: %w", err)
 		}
 	}
 
+	scanScope.WarnOmittedInputs(useCaseCfg.SelectionWarnings, selection)
 	if len(analysisFiles) == 0 && len(moduleFiles) == 0 {
 		return nil, fmt.Errorf("no Python files found in the specified paths")
 	}
@@ -500,10 +503,6 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	// timings recorded by previous runs on this project (if any)
 	estimatedSeconds := uc.estimateTaskSeconds(len(allFiles), useCaseCfg, executionCfg)
 
-	projectRoot := executionCfg.ProjectRoot
-	if projectRoot == "" {
-		projectRoot = service.FindProjectRoot(paths)
-	}
 	snapshot := service.BuildAnalysisProjectSnapshot(ctx, analysisFiles, moduleFiles, service.ProjectSnapshotOptions{
 		IncludeRawMetrics: uc.complexityUseCase != nil && !useCaseCfg.SkipComplexity,
 		ProjectRoot:       projectRoot,
@@ -568,6 +567,15 @@ func (uc *AnalyzeUseCase) executeProject(ctx context.Context, useCaseCfg Analyze
 	result := &ProjectAnalysisResult{Response: response, Snapshot: snapshot}
 	if err != nil {
 		return result, fmt.Errorf("build analysis response: %w", err)
+	}
+
+	// The snapshot request already contains selected files, not the rules
+	// supplied to CollectPythonFiles. Keep those rules out of public output.
+	if response.Complexity != nil {
+		complexity := *response.Complexity
+		complexity.FileSelectionFingerprint = scanScope.Fingerprint
+		complexity.ScanInputs = scanScope.Inputs
+		response.Complexity = &complexity
 	}
 
 	if len(response.Failures) > 0 {

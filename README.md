@@ -208,6 +208,50 @@ directory = "reports"
 
 > ⚙️ Run `pyscn init` to generate a full configuration file with all available options
 
+### Understand why a named file was skipped
+
+When you pass a Python file directly, `pyscn analyze` and `pyscn check` explain on stderr if an exclusion matched or no include pattern matched. For example, `pyscn analyze entry.py plugin_test.py` still analyzes `entry.py` and reports the default exclusion for the other input.
+
+```text
+Warning: skipping explicit input "plugin_test.py": matched exclude_patterns rule "*_test.py"
+```
+
+Exclusions take precedence over includes. Review `[analysis].exclude_patterns` before changing it, since a nonempty list replaces the defaults. Module analysis extends Python rules to matching `.pyi` files. Directory discovery stays quiet about filtered files, and `pyscn check --quiet` suppresses these notices. The notices leave JSON reports and exit codes unchanged.
+
+### Select files relative to a configured root
+
+`pyscn analyze` and `pyscn check` use the same project root for file selection, module analysis and the project snapshot. For example, run `pyscn analyze --config ci/audit.toml .` with the following configuration.
+
+```toml
+# ci/audit.toml
+project_root = "../src"
+
+[analysis]
+include_patterns = ["pkg/*.py"]
+exclude_patterns = ["pkg/generated.py"]
+```
+
+The loader resolves `../src` relative to `ci/audit.toml`. The patterns select `src/pkg/*.py` except `src/pkg/generated.py`. This also selects a production file named `src/pkg/logic_test.py` because the nonempty exclusion list replaces the defaults. If `project_root` is omitted, pyscn keeps its usual root discovery from the scan targets. Rescan both revisions before comparing reports made with an explicit root.
+
+### Overlapping scan inputs
+
+When a directory and an explicit file select the same source, the report uses the first path encountered. For example, running `pyscn analyze . "$PWD/pkg/cost.py"` from the project root reports `pkg/cost.py` once. For comparisons, use the path shown in the report. The `complexity.scan_inputs.file_aliases` mapping follows that same spelling when it differs from the project-relative name. The directory and explicit file remain separate scan inputs.
+
+### Directory access
+
+If pyscn cannot list a directory that might contain selected files, the scan fails and reports the path. To leave a whole subtree out of the scan, use a project-relative exclusion such as `exclude_patterns = ["pkg/generated/**"]` in `[analysis]`. A rule excluding one filename still requires listing the directory to find other files. Hidden subdirectories, skipped package names and non-recursive child directories remain outside the walk.
+
+### Analyze a source package named `build`
+
+The default directory walk skips `build`, `dist`, `venv` and `env`. For a real Python package with one of these names, pass the directory directly, for example `pyscn analyze pkg/engine/build`. To include selected files in a project scan, add an explicit project-relative path to your configuration.
+
+```toml
+[analysis]
+include_patterns = ["**/*.py", "pkg/engine/build/builder.py"]
+```
+
+This includes only `builder.py` from that directory. To scan every Python file there, use `pkg/engine/build/**/*.py`. The path through the reserved directory must be literal. A leading `./` is fine, but `**/build/*.py` does not opt in. Each nested reserved directory needs its own explicit path. Exclusion patterns and recursion settings still apply.
+
 ---
 
 ## Documentation

@@ -337,6 +337,25 @@ type ComplexityResponse struct {
 	Version     string             `json:"version" yaml:"version"`
 	Config      interface{}        `json:"config" yaml:"config"` // Configuration used for analysis
 	Request     *ComplexityRequest `json:"request,omitempty"`    // Merged configuration request
+	// FileSelectionFingerprint identifies the effective include/exclude rules
+	// used before snapshot construction. Absent when that policy is unknown.
+	FileSelectionFingerprint string `json:"file_selection_fingerprint,omitempty" yaml:"file_selection_fingerprint,omitempty"`
+	// ScanInputs identifies explicit entries before directory expansion.
+	ScanInputs *ScanInputs `json:"scan_inputs,omitempty" yaml:"scan_inputs,omitempty"`
+}
+
+// ScanInputs v1 stores sorted, unique lowercase SHA-256 digests of UTF-8,
+// slash-separated paths relative to the file selection root. Anchor hashes
+// that root relative to the common directory of the root and all inputs.
+// These values support comparisons, not secrecy or proof of scan coverage.
+type ScanInputs struct {
+	Version     int      `json:"version" yaml:"version"`
+	Anchor      string   `json:"anchor" yaml:"anchor"`
+	Directories []string `json:"directories" yaml:"directories"`
+	Files       []string `json:"files" yaml:"files"`
+	// FileAliases maps each selected explicit file's first reported spelling
+	// (cleaned, slash-separated, hashed) to its root-relative digest if different.
+	FileAliases map[string]string `json:"file_aliases,omitempty" yaml:"file_aliases,omitempty"`
 }
 
 // ReportedScopes returns the complete visible execution-scope population in

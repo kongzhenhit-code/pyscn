@@ -41,6 +41,7 @@ func TestDirectoryLinkSelection(t *testing.T) {
 		var report domain.AnalyzeResponse
 		require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 		require.Empty(t, report.Diagnostics)
+		require.Regexp(t, "^v2:[0-9a-f]{64}$", report.Complexity.FileSelectionFingerprint)
 		require.ElementsMatch(t, []string{"entry.py", filepath.Join("pkg", "fee.py")}, report.Complexity.Request.Paths)
 		require.Equal(t, 3, report.System.Summary.TotalModules)
 	}

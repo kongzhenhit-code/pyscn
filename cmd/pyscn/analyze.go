@@ -214,6 +214,7 @@ func (c *AnalyzeCommand) runAnalyze(cmd *cobra.Command, args []string) error {
 	// Execute analysis with timeout and cancellation support
 	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
 	defer cancel()
+	config.SelectionWarnings = cmd.ErrOrStderr()
 	response, analysisErr := useCase.Execute(ctx, config, args)
 
 	// Generate output even if there were partial failures

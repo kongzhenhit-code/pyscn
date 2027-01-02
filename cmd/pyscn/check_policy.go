@@ -31,7 +31,12 @@ func (c *CheckCommand) runCoreAnalysis(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var warnings io.Writer
+	if !c.quiet {
+		warnings = cmd.ErrOrStderr()
+	}
 	result, err := useCase.ExecuteProjectWithOverrides(ctx, app.AnalyzeUseCaseConfig{
+		SelectionWarnings:       warnings,
 		ConfigFile:              c.configFile,
 		SkipComplexity:          skipComplexity,
 		SkipDeadCode:            skipDeadCode,
