@@ -206,6 +206,16 @@ min_severity = "warning"
 directory = "reports"
 ```
 
+For `pyscn check --select mockdata .`, put project-specific mock identifiers and file exclusions in your `pyproject.toml`.
+
+```toml
+[tool.pyscn.mock_data]
+keywords = ["catalogstub"]
+ignore_patterns = ['archive\.py$']
+```
+
+The check flags `catalogstub = 1` in `active.py` and skips `archive.py`. In `.pyscn.toml`, use the same settings under `[mock_data]`.
+
 > ⚙️ Run `pyscn init` to generate a full configuration file with all available options
 
 ---
