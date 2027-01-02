@@ -66,6 +66,130 @@ python3 quality_agent/review.py --baseline before.json --report after.json --req
 
 只列出当前为中高风险、且基线未见或任一指标上升的函数。按相对路径、函数限定名和同名函数在文件中的顺序匹配。改名、移动文件或调整同名定义顺序可能改变匹配结果。“基线未见”不代表一定是新代码。分析失败、存在解析诊断或报告不完整时退出码为 2。成功生成报告时为 0，即使列出了建议。
 
+## 直接比较两个工作目录
+
+如果修改前后的代码位于不同的工作目录，用一条命令重新扫描两侧，无需先保存 JSON。例如，比较两个检出目录并跟踪改名的文件。
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
+  --rename pricing/fee.py billing/fee.py
+```
+
+两侧都从各自目录的根开始扫描，路径按本机规则解释。助手先从当前环境的 PATH 定位一次 `pyscn`，两次扫描使用同一可执行文件。每个目录仍使用自己的项目配置，请确认阈值和筛选范围一致。目录不存在、扫描失败或报告无效时，错误会指出出问题的一侧，命令返回 2。
+
+`--baseline-dir` 需要当前目录，不能和 `--baseline`、`--report`、`--baseline-path-style` 或 `--report-path-style` 同用。两次扫描按顺序进行，请在扫描完成前保持两个目录的内容不变。
+
+## 在不同系统之间比较报告
+
+如果基线由 Windows 扫描，当前报告来自 Linux 或 macOS，按生成报告时使用的路径风格分别指定参数。
+
+```sh
+python3 quality_agent/review.py --report after.json --report-path-style posix \
+  --baseline before.json --baseline-path-style windows
+```
+
+此时基线中的 `src\app.py` 和当前报告中的 `src/app.py` 可以匹配。两个选项分别接受 `native`、`windows`、`posix`，省略时按运行评审的系统解释。直接扫描目录时只需指定基线的风格。报告文件本身的路径仍按本机规则读取。
+
+schema 2 没有记录扫描平台。POSIX 文件名中的反斜杠是普通字符，只有 Windows 风格才将它作为分隔符。选择跨平台比较后，报告中的目录分隔符统一显示为 `/`，大小写保持不变。若同一份报告里的两条不同文件路径因此发生冲突，评审会返回 2。请使用同一项目根目录下的相对路径，工具不会推断盘符、挂载点或目录前缀的对应关系。
+
+## 核对可能改名的函数
+
+两侧都有源码时，可用 `--suggest-renames` 单独查看中高风险函数的改名线索。
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before --suggest-renames
+```
+
+候选显示在标准错误流中。每行给出两处行号，末尾的 JSON 数组列出逐个参数。例如，核对 `app.py` 中的 `cost` 和 `price` 确实是同一个函数后，可以重新运行并追加 `--move-function app.py cost app.py price`。数组不是 shell 命令。候选不会改变评审清单或退出状态，也不受 `--top` 的展示限制。
+
+助手先在同一文件中查找消失和新增的模块级函数或同一类的直接方法。若文件也已改名，先用 `--rename` 指明对应关系。两端都要能用行号定位到唯一的声明，忽略声明名和位置后的 Python 语法树必须在各自作用域内唯一且相同。会跳过已指定的映射、带装饰器的函数、条件定义、重名或赋值冲突及不能读取或解析的文件。对方法还会核对类名、基类和类装饰器。源码仅解析，不导入执行。
+
+### 继续核对改名函数内部的局部函数
+
+如果 `cost` 改名成 `price`，内部的 `fee` 仍叫原名，其限定名也会从 `cost.fee` 变成 `price.fee`。核对父函数后，把已确认的映射和 `--suggest-renames` 一起传入。
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
+  --move-function app.py cost app.py price --suggest-renames
+```
+
+父函数也可以跨文件移动。只有父函数除名称和位置外的语法树一致，且同名的直接局部函数在两边都唯一时，才会给出下一条线索。不会递归猜测更深层的函数。核对后再追加 `--move-function app.py cost.fee app.py price.fee`。只确认父函数不会把局部函数从评审中移除。
+
+语法树相同仍可能受外部状态、调用方和绑定变化影响。请检查代码和测试后再决定是否配对。扫描期间不要修改两个检出目录。没有线索也可能是函数改名时同时改了签名或实现。
+
+### 复用已核对的函数映射
+
+一次重构涉及多个函数时，可以把逐条核对过的参数数组保存为 `moves.json`，在复查和 CI 中复用。只复制认可的数组，保留最外层方括号。原始提示日志不能直接作为输入。
+
+```json
+[
+  ["--move-function", "app.py", "cost", "app.py", "price"],
+  ["--move-function", "app.py", "cost.fee", "app.py", "price.fee"]
+]
+```
+
+```sh
+python3 quality_agent/review.py ../shop-current --baseline-dir ../shop-before \
+  --moves-file moves.json --suggest-renames
+python3 quality_agent/review.py --report after.json --baseline before.json --moves-file moves.json
+```
+
+每个文件须为 UTF-8 编码的非空 JSON 数组，最多 1 MiB。每项只能包含 `--move-function` 和四个非空字符串。可重复传文件，也可和命令行映射混用。所有映射按同一套规则一起检查，格式错误、端点重复或缺失均返回 2，不生成部分评审。映射后复杂度上升仍会报告。更换比较版本时请重新核对函数身份，路径与名称仍然匹配并不能保证实现未被替换。
+
+### 逐项检查实际匹配的定义
+
+评审清单会略过没有变差的函数。要核对每一对显式映射实际匹配了哪两处定义，可加 `--explain-moves`，将标准错误单独保存。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --moves-file moves.json --explain-moves 2> checked.json
+```
+
+成功完成比较后，标准错误的第一行是包含 `reviewed_moves` 数组的 JSON 对象。每项的 `before` 和 `after` 分别列出两边报告的文件路径、限定名、起始行、风险等级、圈复杂度、认知复杂度和嵌套深度。路径按两侧报告的路径风格规范化。即使文件同时改名，也会保留原文件位置。
+
+数组按 `--move-function` 和 `--moves-file` 的传入顺序列出所有显式函数映射，包括低风险、指标未变以及被 `--top` 隐藏的项。不会列出隐式匹配的分派处理函数。标准输出和退出状态保持不变。若同时使用 `--suggest-renames`，第一行之后是仍待确认的提示文本，此时不要把整段标准错误当作一个 JSON 文件。映射无效时只输出诊断。
+
+## 跟踪函数改名和拆分文件
+
+将部分函数移出文件后，可用 `--move-function` 指出旧文件、旧限定名、新文件和新限定名。以下示例中，`service.py` 保留了其他函数。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --move-function service.py _load storage.py load \
+  --move-function service.py OldReader.read reader.py Reader.read
+```
+
+同文件改名时，两边填写同一路径。先对照源码确认函数身份，工具不会推断实现是否等价。指标没有上升的已映射函数不再列为新增。指标上升时会保留原位置和改名前的限定名。
+
+使用报告原始路径和完整限定名，路径风格与各自报告一致。同时使用 `--rename` 时，工具会先应用整文件映射，再检查函数位置冲突。交换名称或连续改名要一次给齐映射。若任一端缺失、有多条同名定义，或与未映射函数冲突，比较会报错。未显式映射的函数沿用原有匹配规则。
+
+局部函数需单独映射。若外层函数改名后原名被复用，且两边都存在同名局部函数，工具会拒绝按原名直接配对。
+
+若扫描器和报告读取器都支持 [单分派](https://docs.python.org/3/library/functools.html#functools.singledispatch) 的 `dispatch_key`，请映射分派入口。例如，入口 `preview` 接替 `current`，原来的 `current` 改名为 `legacy`，可同时指定以下两项。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --move-function price.py current price.py legacy \
+  --move-function price.py preview price.py current
+```
+
+工具按入口所属的模块或类区分同名实现，只跟踪处理函数名和注册类型都未变的定义及其同名局部函数。新增类型不会继承已删除处理函数的指标。遇到重复注册同名同类型的定义、作用域不明确或处理函数映射冲突时，比较会报错。没有角色标记时仍按原顺序匹配，请人工核对同名处理函数。
+
+## 对齐条件分支中的同名定义
+
+同一个函数可能在不同平台分支中各定义一次。调整分支顺序后，按出现顺序匹配可能把两个平台的实现混在一起。请对照源码，用 `--match-definition` 指明基线文件、完整限定名、基线和当前报告中的 `start_line`。例如，以下两项将旧文件第 5 行的实现与新文件第 42 行的实现配对，并将第 56 行的实现与第 5 行的实现配对。
+
+```sh
+python3 quality_agent/review.py --report after.json --baseline before.json \
+  --rename pricing/rates.py plans/bands.py \
+  --match-definition pricing/rates.py Delivery.quote.rate 5 42 \
+  --match-definition pricing/rates.py Delivery.quote.rate 56 5
+```
+
+没有文件改名时省略 `--rename`。文件路径始终按基线风格填写。行号可以相同，但两端都必须唯一定位到同名、同角色的定义，且至少一侧有多个这样的定义。无法识别对应角色、重复使用同一条记录或与 `--move-function` 冲突时，命令返回 2。工具不验证两段代码的业务含义是否相同。
+
+指定配对后，该组中未配对的当前定义及未单独配对的局部函数按“基线未见”处理。请为需要比较的每一对重复定义分别指定行号。未涉及的函数仍按原规则匹配。
+
 ## 文件改名后继续比较
 
 例如，把 `src/old.py` 移到 `src/new.py` 后，只要函数的限定名保持不变，就可以把旧指标带到新路径。使用两份现成报告时运行以下命令。
@@ -76,6 +200,8 @@ python3 quality_agent/review.py --report after.json --baseline before.json \
 ```
 
 也可以用目录替换 `--report after.json`，并为其他文件重复传入 `--rename 旧路径 新路径`。使用报告中的相对路径。在 Git 工作区中可先用 `git diff --name-status --find-renames --diff-filter=R BASE HEAD` 核对文件路径。[Git 的改名检测](https://git-scm.com/docs/git-diff)依据相似度推断，工具只采用显式传入的映射。
+
+改名时旧路径遵循基线风格，新路径遵循当前报告风格。例如在上面的跨平台命令后添加 `--rename 'src\old.py' src/new.py`。若只有分隔符不同，无需添加改名映射。
 
 仅改路径、指标不变的函数会从增量清单消失。若指标上升，清单会同时展示原位置、新位置和变化值。每条路径在对应报告中都必须有函数记录，映射必须一一对应。交换路径时需同时提供两个方向。遇到目标冲突或缺少文件记录时，工具会拒绝比较并指出问题。函数改名或同名定义顺序改变仍需人工确认。
 
