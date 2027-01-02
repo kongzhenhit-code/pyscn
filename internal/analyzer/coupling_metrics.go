@@ -3,7 +3,9 @@ package analyzer
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 
 	coregraph "github.com/ludo-technologies/polyscan/core/graph"
@@ -175,9 +177,12 @@ func (calc *CouplingMetricsCalculator) calculateSystemMetrics(
 	// Aggregate metrics
 	var totalFanIn, totalFanOut float64
 	var totalInstability, totalAbstractness, totalDistance float64
-	coupledModules := 0
-
-	for _, metrics := range moduleMetrics {
+	// Map iteration order can change the last bit of the reported averages.
+	// Use the same ordered keys for sums, variance and classification lists.
+	names := slices.Sorted(maps.Keys(moduleMetrics))
+	coupled := names[:0]
+	for _, name := range names {
+		metrics := moduleMetrics[name]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -188,7 +193,7 @@ func (calc *CouplingMetricsCalculator) calculateSystemMetrics(
 		if IsIsolatedModule(metrics) {
 			continue
 		}
-		coupledModules++
+		coupled = append(coupled, name)
 		totalInstability += metrics.Instability
 		totalDistance += metrics.Distance
 	}
@@ -200,9 +205,9 @@ func (calc *CouplingMetricsCalculator) calculateSystemMetrics(
 	systemMetrics.AverageFanOut = totalFanOut / moduleCount
 	systemMetrics.DependencyRatio = float64(systemMetrics.TotalDependencies) / moduleCount
 	systemMetrics.AverageAbstractness = totalAbstractness / moduleCount
-	if coupledModules > 0 {
-		systemMetrics.AverageInstability = totalInstability / float64(coupledModules)
-		systemMetrics.MainSequenceDeviation = totalDistance / float64(coupledModules)
+	if len(coupled) > 0 {
+		systemMetrics.AverageInstability = totalInstability / float64(len(coupled))
+		systemMetrics.MainSequenceDeviation = totalDistance / float64(len(coupled))
 	}
 
 	// Calculate modularity index
@@ -213,7 +218,7 @@ func (calc *CouplingMetricsCalculator) calculateSystemMetrics(
 
 	// Calculate system complexity
 	systemMetrics.SystemComplexity = calc.calculateSystemComplexity(
-		moduleMetrics,
+		moduleMetrics, coupled,
 		systemMetrics.AverageInstability,
 	)
 
@@ -221,11 +226,11 @@ func (calc *CouplingMetricsCalculator) calculateSystemMetrics(
 
 	// Identify refactoring priorities
 	systemMetrics.RefactoringPriority = calc.identifyRefactoringPriorities(moduleMetrics)
-	systemMetrics.StableModules = modulesMatching(moduleMetrics, isStableModule)
-	systemMetrics.InstableModules = modulesMatching(moduleMetrics, isInstableModule)
-	systemMetrics.ZoneOfPain = modulesMatching(moduleMetrics, isZoneOfPain)
-	systemMetrics.ZoneOfUselessness = modulesMatching(moduleMetrics, isZoneOfUselessness)
-	systemMetrics.MainSequence = modulesMatching(moduleMetrics, isOnMainSequence)
+	systemMetrics.StableModules = modulesMatching(moduleMetrics, coupled, isStableModule)
+	systemMetrics.InstableModules = modulesMatching(moduleMetrics, coupled, isInstableModule)
+	systemMetrics.ZoneOfPain = modulesMatching(moduleMetrics, coupled, isZoneOfPain)
+	systemMetrics.ZoneOfUselessness = modulesMatching(moduleMetrics, coupled, isZoneOfUselessness)
+	systemMetrics.MainSequence = modulesMatching(moduleMetrics, coupled, isOnMainSequence)
 
 	return systemMetrics, nil
 }
@@ -262,14 +267,13 @@ func isOnMainSequence(metrics *ModuleMetrics) bool {
 	return metrics.Distance <= mainSequenceMaxDistance
 }
 
-func modulesMatching(moduleMetrics map[string]*ModuleMetrics, match func(*ModuleMetrics) bool) []string {
+func modulesMatching(moduleMetrics map[string]*ModuleMetrics, coupled []string, match func(*ModuleMetrics) bool) []string {
 	modules := make([]string, 0)
-	for moduleName, metrics := range moduleMetrics {
-		if metrics != nil && match(metrics) {
+	for _, moduleName := range coupled {
+		if match(moduleMetrics[moduleName]) {
 			modules = append(modules, moduleName)
 		}
 	}
-	sort.Strings(modules)
 	return modules
 }
 
@@ -327,6 +331,7 @@ func (calc *CouplingMetricsCalculator) calculateModularityIndex() float64 {
 // calculateSystemComplexity calculates overall system complexity.
 func (calc *CouplingMetricsCalculator) calculateSystemComplexity(
 	moduleMetrics map[string]*ModuleMetrics,
+	coupled []string,
 	averageInstability float64,
 ) float64 {
 	if calc.graph.TotalModules == 0 {
@@ -348,17 +353,12 @@ func (calc *CouplingMetricsCalculator) calculateSystemComplexity(
 	// Coupling complexity (variance in instability)
 	var instabilityVariance float64
 	var sumSquaredDiffs float64
-	coupledModules := 0
-	for _, metrics := range moduleMetrics {
-		if IsIsolatedModule(metrics) {
-			continue
-		}
-		diff := metrics.Instability - averageInstability
+	for _, name := range coupled {
+		diff := moduleMetrics[name].Instability - averageInstability
 		sumSquaredDiffs += diff * diff
-		coupledModules++
 	}
-	if coupledModules > 1 {
-		instabilityVariance = sumSquaredDiffs / float64(coupledModules)
+	if len(coupled) > 1 {
+		instabilityVariance = sumSquaredDiffs / float64(len(coupled))
 	}
 
 	couplingComplexity := math.Sqrt(instabilityVariance) * 10 // Scale to reasonable range

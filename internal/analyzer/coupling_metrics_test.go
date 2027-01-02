@@ -27,6 +27,29 @@ func TestCouplingMetricsAllIsolatedModulesHaveNoDeviation(t *testing.T) {
 	assert.Zero(t, graph.SystemMetrics.MainSequenceDeviation)
 	assert.Zero(t, graph.SystemMetrics.AverageInstability)
 	assert.Empty(t, graph.SystemMetrics.RefactoringPriority)
+	assert.Empty(t, graph.SystemMetrics.StableModules)
+	assert.Empty(t, graph.SystemMetrics.InstableModules)
+	assert.Empty(t, graph.SystemMetrics.ZoneOfPain)
+	assert.Empty(t, graph.SystemMetrics.ZoneOfUselessness)
+	assert.Empty(t, graph.SystemMetrics.MainSequence)
+}
+
+func TestCouplingMetricsExcludeIsolatedModulesFromClassifications(t *testing.T) {
+	graph := dependencyGraphWithModules("entry", "leaf", "isolated_concrete", "isolated_abstract")
+	graph.AddDependency("entry", "leaf", DependencyEdgeImport, nil)
+	graph.Nodes["isolated_abstract"].ClassCount = 1
+	graph.Nodes["isolated_abstract"].AbstractClassCount = 1
+
+	calculateTestCouplingMetrics(t, graph)
+
+	require.True(t, IsIsolatedModule(graph.ModuleMetrics["isolated_concrete"]))
+	require.True(t, IsIsolatedModule(graph.ModuleMetrics["isolated_abstract"]))
+
+	assert.Equal(t, []string{"leaf"}, graph.SystemMetrics.StableModules)
+	assert.Equal(t, []string{"entry"}, graph.SystemMetrics.InstableModules)
+	assert.Empty(t, graph.SystemMetrics.ZoneOfPain)
+	assert.Empty(t, graph.SystemMetrics.ZoneOfUselessness)
+	assert.Equal(t, []string{"entry"}, graph.SystemMetrics.MainSequence)
 }
 
 func TestCouplingMetricsExcludeIsolatedModulesFromAverages(t *testing.T) {
@@ -44,4 +67,23 @@ func TestCouplingMetricsExcludeIsolatedModulesFromAverages(t *testing.T) {
 	assert.InDelta(t, (entry.Distance+leaf.Distance)/2, graph.SystemMetrics.MainSequenceDeviation, 1e-9)
 	assert.InDelta(t, (entry.Instability+leaf.Instability)/2, graph.SystemMetrics.AverageInstability, 1e-9)
 	assert.NotContains(t, graph.SystemMetrics.RefactoringPriority, "isolated")
+}
+
+func TestCouplingMetricsRepeatableWithFractionalInstability(t *testing.T) {
+	graph := dependencyGraphWithModules("warehouse", "ledger", "invoices", "orphan")
+	for _, edge := range [][2]string{
+		{"ledger", "invoices"}, {"ledger", "warehouse"},
+		{"invoices", "ledger"}, {"invoices", "warehouse"},
+	} {
+		graph.AddDependency(edge[0], edge[1], DependencyEdgeImport, nil)
+	}
+	for i := 0; i < 32; i++ {
+		calculateTestCouplingMetrics(t, graph)
+		var distance float64
+		for _, name := range []string{"invoices", "ledger", "warehouse"} {
+			distance += graph.ModuleMetrics[name].Distance
+		}
+		require.Equal(t, distance/3, graph.SystemMetrics.MainSequenceDeviation)
+		require.Equal(t, []string{"warehouse"}, graph.SystemMetrics.StableModules)
+	}
 }
