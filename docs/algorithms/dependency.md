@@ -150,7 +150,7 @@ When another module does `from mypackage import ClassA`, a naive analysis would 
 
 1. Parsing the target package's `__init__.py` with tree-sitter
 2. Building a map of exported name to actual source module
-3. Respecting `__all__` declarations when present (filtering to only declared exports)
+3. Keeping public re-exports filtered by `__all__` separate from explicit lookups
 4. Caching results per package to avoid repeated parsing
 5. Resolving each imported name independently -- different names may come from different source modules
 
@@ -170,6 +170,12 @@ separate `shop/api/quote.py` exists. If a partial scan omits `prices.py`,
 the dependency stays on `shop.api`. Imports and `__all__` assignments inside
 functions, classes, `TYPE_CHECKING` or `__main__` guards do not define
 package exports. The runtime `else` branch still counts.
+
+Adding `__all__ = ["version"]` and `version = 1` to this package does not
+change the dependency for an explicit `from .api import quote`. Python uses
+`__all__` for wildcard imports. The analyzer keeps `from .api import *` on
+the package without expanding individual names. An explicit
+`import shop.api.quote` still targets the child module.
 
 Bare relative imports such as `from . import quote` retain the child-module
 lookup. During package initialization the final export may not yet be bound.

@@ -8,6 +8,24 @@ Cyclomatic complexity, introduced by Thomas J. McCabe in 1976, quantifies the nu
 
 High cyclomatic complexity correlates with code that is harder to understand, test, and maintain. pyscn uses this metric to flag execution scopes that may benefit from refactoring.
 
+### Exception groups
+
+Run `pyscn analyze --select complexity --min-complexity 1 example.py` on this Python 3.11+ example.
+
+```python
+def clean(value):
+    try:
+        int(value)
+    except* ValueError as errors:
+        if errors:
+            def note():
+                return 1
+            note()
+    return 0
+```
+
+The report counts the `except*` handler and the conditional inside it. Expect a complexity of 3 for `clean` and a separate entry of 1 for `clean.note`. Use the same analyzer version on both sides of a comparison so restored handlers do not appear as new code.
+
 ## End-to-End Pipeline
 
 ```mermaid

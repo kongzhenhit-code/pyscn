@@ -35,7 +35,7 @@ func invalidInPython3(tsNode *sitter.Node, source []byte) string {
 		return "the exec statement (Python 3 requires exec(...))"
 	case "<>":
 		return "the <> operator (Python 3 requires !=)"
-	case "except_clause":
+	case "except_clause", "except_group_clause":
 		// An unparenthesized exception list is allowed since PEP 758, but never
 		// together with `as`, which the grammar nests as an as_pattern.
 		if firstChildOfType(tsNode, ",") != nil && firstChildOfType(tsNode, "as_pattern") != nil {
@@ -128,7 +128,7 @@ func isLegacyOctal(text string) bool {
 // header still reads as expressions separated by commas.
 func isBracketlessExceptListError(errNode *sitter.Node) bool {
 	parent := errNode.Parent()
-	if parent == nil || parent.Type() != "except_clause" {
+	if parent == nil || (parent.Type() != "except_clause" && parent.Type() != "except_group_clause") {
 		return false
 	}
 	colon := firstChildOfType(parent, ":")
