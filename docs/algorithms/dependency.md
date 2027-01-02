@@ -182,6 +182,38 @@ lookup. During package initialization the final export may not yet be bound.
 This static rule can still pick a same-named child if the export is already
 bound at runtime.
 
+#### Explicit lazy imports (partial Python 3.15 support)
+
+Run `pyscn analyze --select deps .` to include dependencies declared with
+`lazy import reports as reports_api` or `lazy from .reports import render`.
+They count toward coupling. A dependency reached only through deferred imports
+is excluded from load-time cycles. An ordinary module-level import of the same
+dependency restores the load-time edge in either order.
+
+At the end of a file or suite, a parenthesized relative import such as
+`lazy from . import (billing as bill, inventory)` retains both
+module names and the original positions of the statement and alias. The bundled
+grammar may mark the prefix as a recovery node. pyscn validates the statement
+and represents it as a deferred import in its internal AST. A variable named `lazy` and
+examples in comments or strings do not mark imports as deferred.
+
+Parenthesized lazy imports can continue after `as`, even when the alias
+starts to the left of the surrounding block. In the following example,
+`billing` remains a deferred dependency. Analysis also includes `inventory`
+and any functions defined later in the file.
+
+```python
+if enabled:
+    lazy from . import (billing as
+  bill, inventory)
+```
+
+If pyscn skips a file for using a lazy import inside a function, class or
+`try` statement, check the line and reason in the JSON `diagnostics` list.
+For example, `def f(): lazy import math` reports
+`line 1: lazy import inside a function is not allowed`. An ordinary
+`import math` in the function already runs when the function is called.
+
 #### TYPE_CHECKING Exclusion
 
 Imports guarded by `if TYPE_CHECKING:` blocks are excluded from dependency edges. These imports exist only for static type checkers and do not create runtime dependencies, so including them would produce false circular dependency reports. The analyzer walks up the AST parent chain to detect this pattern, handling both `TYPE_CHECKING` and `typing.TYPE_CHECKING` forms.

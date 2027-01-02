@@ -118,6 +118,7 @@ type Node struct {
 	Children []*Node
 	Location Location
 	Parent   *Node
+	IsLazy   bool // Explicit Python 3.15 lazy import or lazy from statement
 
 	// Additional fields for specific node types
 	Name      string   // For function/class definitions, variables
@@ -436,6 +437,8 @@ func (n *Node) Copy() *Node {
 		copiedValue.Parent = copied
 		copied.Value = copiedValue
 	}
+
+	copied.IsLazy = n.IsLazy
 
 	// Copy children
 	for _, child := range n.Children {

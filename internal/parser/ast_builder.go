@@ -98,14 +98,19 @@ func (b *ASTBuilder) buildNode(tsNode *sitter.Node) *Node {
 	case "assert_statement":
 		return b.buildAssertStatement(tsNode)
 	case "import_statement":
-		return b.buildImportStatement(tsNode)
+		return normalizeLazyNames(b.buildImportStatement(tsNode))
 	case "import_from_statement":
-		return b.buildImportFromStatement(tsNode)
+		return normalizeLazyNames(b.buildImportFromStatement(tsNode))
 	case "global_statement":
 		return b.buildGlobalStatement(tsNode)
 	case "nonlocal_statement":
 		return b.buildNonlocalStatement(tsNode)
 	case "expression_statement":
+		if tsNode.HasError() {
+			if imp := b.lazyRelativeCall(tsNode); imp != nil {
+				return imp
+			}
+		}
 		return b.buildExpressionStatement(tsNode)
 	case "assignment":
 		return b.buildAssignment(tsNode)
@@ -674,8 +679,7 @@ func (b *ASTBuilder) importPath(n *sitter.Node) string {
 
 // buildImportStatement builds an import statement node
 func (b *ASTBuilder) buildImportStatement(tsNode *sitter.Node) *Node {
-	node := NewNode(NodeImport)
-	node.Location = b.getLocation(tsNode)
+	node := b.newImport(tsNode, NodeImport)
 
 	// Tree-sitter uses "name" field for import names
 	childCount := int(tsNode.ChildCount())
@@ -703,8 +707,7 @@ func (b *ASTBuilder) buildImportStatement(tsNode *sitter.Node) *Node {
 
 // buildImportFromStatement builds an import from statement node
 func (b *ASTBuilder) buildImportFromStatement(tsNode *sitter.Node) *Node {
-	node := NewNode(NodeImportFrom)
-	node.Location = b.getLocation(tsNode)
+	node := b.newImport(tsNode, NodeImportFrom)
 
 	// Count leading dots for relative imports
 	text := b.getNodeText(tsNode)
@@ -2116,7 +2119,7 @@ func (b *ASTBuilder) getFirstChildByType(tsNode *sitter.Node, childType string) 
 // isTrivia checks if a node is trivia (comments, whitespace)
 func (b *ASTBuilder) isTrivia(tsNode *sitter.Node) bool {
 	nodeType := tsNode.Type()
-	return nodeType == "comment" || nodeType == "line_continuation"
+	return nodeType == "comment" || nodeType == "line_continuation" || (tsNode.IsError() && tsNode.Content(b.source) == "lazy")
 }
 
 // isComparisonOperator checks if a node is a comparison operator
