@@ -20,6 +20,7 @@ type ComplexityResult struct {
 
 	// Function/method information
 	FunctionName string
+	IsOverload   bool
 	StartLine    int
 	StartCol     int
 	EndLine      int
@@ -128,6 +129,7 @@ func CalculateComplexityWithConfig(cfg *CFG, complexityConfig *config.Complexity
 		Nodes:               countCoreNodes(reachableBlocks),
 		ConnectedComponents: 1,
 		FunctionName:        cfg.Name,
+		IsOverload:          isOverloadSignature(sourceNode),
 		StartLine:           startLine,
 		StartCol:            startCol,
 		EndLine:             endLine,
@@ -142,6 +144,38 @@ func CalculateComplexityWithConfig(cfg *CFG, complexityConfig *config.Complexity
 	}
 
 	return result
+}
+
+// isOverloadSignature recognizes explicit decorator spellings, without
+// resolving imports or treating a decorator factory call as a declaration.
+func isOverloadSignature(node *parser.Node) bool {
+	if node == nil || (node.Type != parser.NodeFunctionDef && node.Type != parser.NodeAsyncFunctionDef) {
+		return false
+	}
+	for _, decorator := range node.Decorator {
+		if decorator == nil {
+			continue
+		}
+		expr, _ := decorator.Value.(*parser.Node)
+		if expr == nil {
+			continue
+		}
+		switch expr.Type {
+		case parser.NodeName:
+			if expr.Name == "overload" {
+				return true
+			}
+		case parser.NodeAttribute:
+			base, _ := expr.Value.(*parser.Node)
+			if base != nil && base.Type == parser.NodeName {
+				switch decoratorQualifiedName(expr) {
+				case "typing.overload", "typing_extensions.overload":
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func computeCoreComplexity(graph *CFG) (*corecfg.ComplexityResult, map[string]*BasicBlock) {

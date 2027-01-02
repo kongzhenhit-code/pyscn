@@ -57,6 +57,159 @@ func TestNewComplexityService(t *testing.T) {
 	assert.NotNil(t, service.parser)
 }
 
+func TestComplexityService_OverloadSignatures(t *testing.T) {
+	filePath := t.TempDir() + "/signatures.py"
+	source := `from typing import overload
+import typing
+import typing_extensions
+
+@overload
+def read(x: int) -> int: ...
+@typing.overload
+def read(x: str) -> str: ...
+def read(x): return x
+
+class Reader:
+    @staticmethod
+    @typing_extensions.overload
+    async def read(x: int) -> int: ...
+    @staticmethod
+    async def read(x): return x
+
+@other.overload
+def other(x): ...
+@typing.overload()
+def factory(x): ...
+@typing().overload
+def dynamic(x): ...
+@overload
+class Example:
+    pass
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	// Preserve all declarations, implementations and the module scope.
+	require.Len(t, response.Functions, 9)
+	assert.Equal(t, len(response.Functions), response.Summary.TotalFunctions)
+	require.Len(t, response.ClassScopes, 2)
+	var signatures []int
+	for _, scopes := range [][]domain.FunctionComplexity{response.Functions, response.ClassScopes} {
+		for _, scope := range scopes {
+			encoded, err := json.Marshal(scope)
+			require.NoError(t, err)
+			if scope.IsOverload {
+				signatures = append(signatures, scope.StartLine)
+				assert.Contains(t, string(encoded), `"is_overload":true`)
+			} else {
+				assert.NotContains(t, string(encoded), `"is_overload"`)
+			}
+		}
+	}
+	assert.ElementsMatch(t, []int{6, 8, 14}, signatures)
+}
+
+func TestComplexityService_SingleDispatchKeys(t *testing.T) {
+	filePath := t.TempDir() + "/dispatch.py"
+	source := `import functools as ft
+from functools import singledispatch as generic
+
+@generic
+def render(x): return str(x)
+
+@render.register(list)
+def _(x: list[int]):
+    def normalize(): return x
+    return normalize()
+
+@render.register
+def _(x: str):
+    def normalize(): return x.strip()
+    return normalize()
+
+class Reader:
+    @ft.singledispatchmethod
+    def read(self, x): return x
+
+    @read.register
+    def _(self, x: int): return str(x)
+
+    @read.register(models.Event)
+    async def _(self, x): return x.name
+
+class Factory:
+    @ft.singledispatchmethod
+    @classmethod
+    def build(cls, x): return cls(x)
+
+    @build.register
+    @classmethod
+    def _(cls, x: bytes): return cls(x.decode())
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(response.Functions)
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &rows))
+	require.Len(t, rows, 11)
+	assert.Equal(t, len(rows), response.Summary.TotalFunctions)
+	var marked []string
+	for _, row := range rows {
+		if key, ok := row["dispatch_key"]; ok {
+			marked = append(marked, fmt.Sprintf("%s %s", row["name"], key))
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"_ render:list", "_.normalize render:list", "_ render:str", "_.normalize render:str",
+		"Reader._ read:int", "Reader._ read:models.Event", "Factory._ build:bytes",
+	}, marked)
+}
+
+func TestComplexityService_PropertyRoles(t *testing.T) {
+	filePath := t.TempDir() + "/invoice.py"
+	source := `class Invoice:
+    @property
+    def status(self): return self._status
+
+    LIMIT: int = 10
+    @status.setter
+    def status(self, value):
+        def validate(): return value.strip()
+        self._status = validate()
+
+    @status.deleter
+    def status(self):
+        def validate(): return self._status is not None
+        if validate(): del self._status
+
+    @status.getter
+    def status(self): return self._status.upper()
+
+    def setter(self): pass
+`
+	require.NoError(t, os.WriteFile(filePath, []byte(source), 0o644))
+	response, err := NewComplexityService().Analyze(context.Background(), newDefaultComplexityRequest(filePath))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(response.Functions)
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &rows))
+	require.Len(t, rows, 8)
+	assert.Equal(t, len(rows), response.Summary.TotalFunctions)
+	var roles []string
+	for _, row := range rows {
+		if role, ok := row["property_role"]; ok {
+			roles = append(roles, fmt.Sprintf("%s %s", row["name"], role))
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"Invoice.status getter", "Invoice.status getter", "Invoice.status setter", "Invoice.status deleter",
+		"Invoice.status.validate setter", "Invoice.status.validate deleter",
+	}, roles)
+}
+
 func TestComplexityService_Analyze(t *testing.T) {
 	service := NewComplexityService()
 	ctx := context.Background()

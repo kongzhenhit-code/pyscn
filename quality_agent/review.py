@@ -42,6 +42,52 @@ class Function:
         return "用参数化测试覆盖各分支，再把独立的处理步骤拆成小函数。"
 
 
+def definition_role(row):
+    is_overload = row.get("is_overload", False)
+    if not isinstance(is_overload, bool):
+        raise ReportError("is_overload 必须是布尔值")
+    accessor = row.get("property_role")
+    if "property_role" in row and accessor not in ("getter", "setter", "deleter"):
+        raise ReportError("property_role 必须为 getter、setter 或 deleter")
+    if "dispatch_key" not in row:
+        return is_overload, None, accessor
+    key = row["dispatch_key"]
+    if not isinstance(key, str):
+        raise ReportError("dispatch_key 必须是字符串")
+    owner, _, argument = key.partition(":")
+    if not owner.isidentifier() or not all(part.isidentifier() for part in argument.split(".")):
+        raise ReportError("dispatch_key 需为分派函数名和类型名，例如 render:str")
+    return is_overload, key, accessor
+
+
+def check_role_coverage(current, baseline):
+    """Check aligned names before comparing ordinals within each role."""
+
+    def counts(records):
+        marked, plain = Counter(), Counter()
+        for path, name, role, _ in records:
+            bucket = plain if role == (False, None, None) else marked
+            bucket[path, name] += 1
+        return marked, plain
+
+    old_marks, old_plain = counts(baseline)
+    new_marks, new_plain = counts(current)
+    for group in sorted(old_marks.keys() | new_marks.keys()):
+        # Declaration insertions alone leave the implementation count intact.
+        # If marks and ordinary definitions move in opposite directions, a
+        # lost marker could instead have shifted every following occurrence.
+        if old_marks[group] + old_plain[group] <= 1 and new_marks[group] + new_plain[group] <= 1:
+            continue
+        marked_change = new_marks[group] - old_marks[group]
+        plain_change = new_plain[group] - old_plain[group]
+        if marked_change * plain_change < 0:
+            path, name = group
+            raise ReportError(
+                f"同名定义的角色标记增减与普通定义相反，无法确认对应关系，{path} {name}。"
+                "请用同一版本重新扫描并核对装饰器及名称绑定"
+            )
+
+
 def parse_function(row):
     metrics = row["metrics"]
     path, name = row["file_path"], row["name"]
@@ -115,7 +161,7 @@ def parse_report(raw):
                 continue
             if row["scope_kind"] != "function":
                 raise ReportError("未知作用域")
-            functions.append(parse_function(row))
+            functions.append((parse_function(row), definition_role(row)))
         except (KeyError, TypeError, ValueError) as exc:
             raise ReportError(f"complexity.functions[{i}] 格式错误，{exc}") from exc
 
@@ -346,11 +392,14 @@ def check_settings(current, baseline, renames=()):
 def index_functions(functions):
     # Match repeated definitions by occurrence in the source, not by report
     # order (which can change with complexity) or by absolute line number.
+    # Count each explicitly identified role separately. Unmarked definitions
+    # keep their original ordering.
     seen = Counter()
     result = {}
-    for fn in sorted(functions, key=lambda f: f.line):
-        seen[fn.path, fn.name] += 1
-        result[fn.path, fn.name, seen[fn.path, fn.name]] = fn
+    for fn, role in sorted(functions, key=lambda item: item[0].line):
+        identity = fn.path, fn.name, role
+        seen[identity] += 1
+        result[(*identity, seen[identity])] = fn
     return result
 
 
@@ -384,14 +433,16 @@ def align_baseline(current, baseline, mapping):
     if conflicts:
         raise ValueError(f"--rename 与未映射文件冲突，{min(conflicts)}")
     return {
-        (mapping.get(path, path), name, occurrence): fn
-        for (path, name, occurrence), fn in baseline.items()
+        (mapping.get(path, path), name, role, occurrence): fn
+        for (path, name, role, occurrence), fn in baseline.items()
     }
 
 
 def candidates(current, baseline):
     check_settings(current, baseline)
     ranked = []
+    if baseline is not None:
+        check_role_coverage(current, baseline)
     for key, fn in current.items():
         if fn.risk == "low":
             continue
