@@ -963,6 +963,32 @@ func TestCheckDeadCodeUsesConfigBooleanOverrides(t *testing.T) {
 	}
 }
 
+func TestCheckMockdataDiscoversPyprojectSettings(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"pyproject.toml": "[tool.pyscn.mock_data]\nkeywords = ['catalogstub']\nignore_patterns = ['archive\\.py$']\n",
+		"active.py":      "catalogstub = 1\n",
+		"archive.py":     "catalogstub = 2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmd := NewCheckCommand().CreateCobraCommand()
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	cmd.SetArgs([]string{"--select", "mockdata", dir})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected the configured keyword to trigger the quality gate")
+	}
+	got := output.String()
+	if !strings.Contains(got, "active.py:") || !strings.Contains(got, "catalogstub") || strings.Contains(got, "archive.py:") {
+		t.Fatalf("expected the custom keyword only in active.py, got %s", got)
+	}
+}
+
 func TestCheckMockdataUsesConfiguredKeyword(t *testing.T) {
 	tempDir := t.TempDir()
 	sourcePath := filepath.Join(tempDir, "data.py")
