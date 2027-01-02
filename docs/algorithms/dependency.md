@@ -331,7 +331,9 @@ I = Ce / (Ca + Ce)
 | I = 0 | Maximally stable -- only depended upon, depends on nothing |
 | I = 1 | Maximally unstable -- depends on others, nobody depends on it |
 
-If `Ca + Ce = 0` (isolated module), instability is undefined. It is reported as 0, but isolated modules are left out of the system-wide averages (average instability and main sequence deviation), are not refactoring candidates by distance, and are always low risk.
+If `Ca + Ce = 0` (isolated module), instability is undefined. It is reported as 0, but isolated modules are left out of the system-wide averages (average instability and main sequence deviation), excluded from instability- and distance-based module classifications (`StableModules`, `InstableModules`, `ZoneOfPain`, `ZoneOfUselessness`, and `MainSequence`), are not refactoring candidates by distance, and are always low risk.
+
+For repeatable comparisons, the analyzer sums the module metrics in name order. Run `pyscn analyze --select deps --json -o - .` and compare `coupling_analysis` on the same source tree. An isolated file still appears in `module_metrics`.
 
 ### Abstractness (A)
 
