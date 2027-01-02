@@ -325,10 +325,137 @@ from .module_y import ClassB
 	t.Logf("Consumer dependencies: %v", consumerNode.Dependencies)
 }
 
+func TestPackageReExportTargets(t *testing.T) {
+	// A module named "quote" also exists, but the package exports a function
+	// with that name. Only a back edge from the actual source forms a cycle.
+	for _, tc := range []struct {
+		name, consumer, backEdge string
+		wantCycle, lazy          bool
+	}{
+		{"relative", "from .api import quote", "quote", false, false},
+		{"absolute", "from shop.api import quote", "quote", false, false},
+		{"relative alias", "from .api import quote as price", "prices", true, false},
+		{"lazy", "def compute():\n    from .api import quote", "prices", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shop := filepath.Join(root, "shop")
+			api := filepath.Join(shop, "api")
+			if err := os.MkdirAll(api, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sources := map[string]string{
+				filepath.Join(shop, "__init__.py"): "",
+				filepath.Join(shop, "checkout.py"): tc.consumer + "\n",
+				filepath.Join(api, "__init__.py"):  "from .prices import compute as quote\n",
+				filepath.Join(api, "quote.py"):     "pass\n",
+				filepath.Join(api, "prices.py"):    "def compute(): return 1\n",
+			}
+			sources[filepath.Join(api, tc.backEdge+".py")] += "import shop.checkout\n"
+			modules := parseModuleSources(t, sources)
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeParsedModules(t.Context(), modules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer := graph.GetModule("shop.checkout")
+			if len(consumer.Dependencies) != 1 || !consumer.Dependencies["shop.api.prices"] ||
+				consumer.LazyDependencies["shop.api.prices"] != tc.lazy {
+				t.Errorf("dependencies = %v, lazy = %v", consumer.Dependencies, consumer.LazyDependencies)
+			}
+			cycles := NewCircularDependencyDetector(graph).DetectCircularDependencies()
+			if cycles.HasCircularDependencies != tc.wantCycle {
+				t.Errorf("want cycle = %t, got %t", tc.wantCycle, cycles.HasCircularDependencies)
+			}
+		})
+	}
+}
+
 func getNodeNames(graph *DependencyGraph) []string {
 	var names []string
 	for name := range graph.Nodes {
 		names = append(names, name)
 	}
 	return names
+}
+
+func TestReExportKeepsPackageWhenSourceIsOutsideSnapshot(t *testing.T) {
+	root := t.TempDir()
+	shop := filepath.Join(root, "shop")
+	api := filepath.Join(shop, "api")
+	if err := os.MkdirAll(api, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A partial scan includes the API and its consumers, but not prices.py.
+	modules := parseModuleSources(t, map[string]string{
+		filepath.Join(shop, "__init__.py"): "",
+		filepath.Join(shop, "checkout.py"): "from .api import quote\n",
+		filepath.Join(shop, "receipt.py"):  "from shop.api import quote\n",
+		filepath.Join(api, "__init__.py"):  "from .prices import compute as quote\n",
+		filepath.Join(api, "quote.py"):     "pass\n",
+	})
+	analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := analyzer.AnalyzeParsedModules(t.Context(), modules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shop.checkout", "shop.receipt"} {
+		if deps := graph.GetModule(name).Dependencies; len(deps) != 1 || !deps["shop.api"] {
+			t.Errorf("%s should retain the package, got %v", name, deps)
+		}
+	}
+	if graph.ResolvedImports != 2 || graph.UnresolvedImports != 1 {
+		t.Errorf("resolved %d, unresolved %d", graph.ResolvedImports, graph.UnresolvedImports)
+	}
+}
+
+func TestExplicitImportsOutsidePackageAll(t *testing.T) {
+	for _, tc := range []struct {
+		name, statement, backEdge, target string
+		cycle                             bool
+	}{
+		{"absolute", "from shop.api import quote", "quote", "shop.api.prices", false},
+		{"relative alias", "from .api import quote as cost", "prices", "shop.api.prices", true},
+		{"wildcard", "from .api import *", "quote", "shop.api", false},
+		{"explicit child", "import shop.api.quote", "quote", "shop.api.quote", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shop := filepath.Join(root, "shop")
+			api := filepath.Join(shop, "api")
+			if err := os.MkdirAll(api, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sources := map[string]string{
+				filepath.Join(shop, "__init__.py"): "",
+				filepath.Join(shop, "checkout.py"): tc.statement + "\n",
+				filepath.Join(api, "__init__.py"):  "from .prices import compute as quote\nversion = 1\n__all__ = ['version']\n",
+				filepath.Join(api, "quote.py"):     "pass\n",
+				filepath.Join(api, "prices.py"):    "def compute(): return 1\n",
+			}
+			sources[filepath.Join(api, tc.backEdge+".py")] += "import shop.checkout\n"
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeParsedModules(t.Context(), parseModuleSources(t, sources))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := graph.GetModule("shop.checkout").Dependencies
+			if len(deps) != 1 || !deps[tc.target] {
+				t.Errorf("dependencies = %v, want only %s", deps, tc.target)
+			}
+			cycles := NewCircularDependencyDetector(graph).DetectCircularDependencies()
+			if cycles.HasCircularDependencies != tc.cycle {
+				t.Errorf("cycle = %t, want %t", cycles.HasCircularDependencies, tc.cycle)
+			}
+		})
+	}
 }

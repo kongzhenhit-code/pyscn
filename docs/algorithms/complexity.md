@@ -8,6 +8,24 @@ Cyclomatic complexity, introduced by Thomas J. McCabe in 1976, quantifies the nu
 
 High cyclomatic complexity correlates with code that is harder to understand, test, and maintain. pyscn uses this metric to flag execution scopes that may benefit from refactoring.
 
+### Exception groups
+
+Run `pyscn analyze --select complexity --min-complexity 1 example.py` on this Python 3.11+ example.
+
+```python
+def clean(value):
+    try:
+        int(value)
+    except* ValueError as errors:
+        if errors:
+            def note():
+                return 1
+            note()
+    return 0
+```
+
+The report counts the `except*` handler and the conditional inside it. Expect a complexity of 3 for `clean` and a separate entry of 1 for `clean.note`. Use the same analyzer version on both sides of a comparison so restored handlers do not appear as new code.
+
 ## End-to-End Pipeline
 
 ```mermaid
@@ -160,6 +178,25 @@ flowchart TD
 - Both support optional `else` clauses (executed when the loop completes normally without `break`).
 - `break` connects to the loop exit block; `continue` connects to the loop header.
 
+The loop's `else` adds no decision by itself. Conditions in its body still
+count. For example, `lookup` below has complexity 4 (the base, the loop and
+two conditions). A successful lookup skips the fallback.
+
+```python
+def lookup(rows, use_default):
+    for row in rows:
+        if row.active:
+            break
+    else:
+        if use_default:
+            return default_row()
+        return None
+    return row
+```
+
+Run `pyscn analyze --select complexity,deadcode --min-complexity 1 .` to check
+the count and any unreachable statements after a return in the fallback.
+
 #### Exception Handling (try/except/finally)
 
 The try handler creates:
@@ -181,6 +218,8 @@ Use the usual `except* (A, B) as errors:` spelling for a group of types. The bun
 Following [PEP 634](https://peps.python.org/pep-0634/#match-semantics), a comma-separated subject forms a single tuple, even in `match value,:`. The analyzer visits its items from left to right before the cases. Commas inside a call do not create another tuple. For starred literals that the bundled grammar rejects, use a parenthesized tuple such as `match (key, *[x for x in values]):`.
 
 Each `case` clause creates a separate block connected from the match evaluation block via `EdgeCondTrue`. A fallback `EdgeCondFalse` connects to the merge block for the no-match scenario.
+
+Python permits f-strings in the match subject and in guards. To compare a dynamic value, write `case key if key == f"item-{n}":`. The parser rejects `case f"item-{n}":` and even `case f"fixed":` because a [literal pattern](https://docs.python.org/3/reference/compound_stmts.html#literal-patterns) cannot be an f-string. Likewise, `del items[f"item-{n}"]` can delete a dictionary entry, while `del f"item-{n}"` is a syntax error.
 
 #### Nested Functions and Executable Class Suites
 

@@ -887,3 +887,157 @@ func TestModuleAnalyzerCountsImportResolvableUnderWrongRootAsUnresolved(t *testi
 		t.Fatalf("expected the import to be reported as unresolved, got resolved=%d unresolved=%d", graph.ResolvedImports, graph.UnresolvedImports)
 	}
 }
+
+func TestModuleAnalyzerCollectsMixedImportAliases(t *testing.T) {
+	analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		source string
+		want   [][2]string
+	}{
+		{"import b as bee, c", [][2]string{{"b", "bee"}, {"c", ""}}},
+		{"import b, c as see", [][2]string{{"b", ""}, {"c", "see"}}},
+		{"import b, pkg.tools as tools, c, d as dee", [][2]string{{"b", ""}, {"pkg.tools", "tools"}, {"c", ""}, {"d", "dee"}}},
+		{"import b, b as bee, c", [][2]string{{"b", ""}, {"b", "bee"}, {"c", ""}}},
+		{"import b as one, b, b as two", [][2]string{{"b", "one"}, {"b", ""}, {"b", "two"}}},
+		{"import b as one, b as two, c", [][2]string{{"b", "one"}, {"b", "two"}, {"c", ""}}},
+		{"import b as bee, c as see", [][2]string{{"b", "bee"}, {"c", "see"}}},
+		{"import b, c", [][2]string{{"b", ""}, {"c", ""}}},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			parsed, err := parser.New().Parse(t.Context(), []byte("# header\n"+tc.source+"\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			imports := analyzer.collectModuleFacts(parsed.AST).imports
+			if len(imports) != len(tc.want) {
+				t.Fatalf("got %d imports, want %d", len(imports), len(tc.want))
+			}
+			for i, imp := range imports {
+				name, alias := tc.want[i][0], tc.want[i][1]
+				if imp.Statement != "import "+name || imp.Alias != alias || imp.Line != 2 ||
+					len(imp.ImportedNames) != 1 || imp.ImportedNames[0] != name {
+					t.Errorf("import %d: got %+v, want name %q alias %q on line 2", i, imp, name, alias)
+				}
+			}
+		})
+	}
+}
+
+func TestModuleAnalyzerMixedImportCycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, source   string
+		imports, cycle bool
+	}{
+		{"module", "import b as bee, c\n", true, true},
+		{"function", "def use():\n    import b as bee, c\n", true, false},
+		{"type checking", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import b as bee, c\n", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for file, source := range map[string]string{"a.py": tc.source, "b.py": "value = 1\n", "c.py": "import a\n"} {
+				if err := os.WriteFile(filepath.Join(root, file), []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeProject()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"b", "c"} {
+				if graph.Nodes["a"].Dependencies[name] != tc.imports {
+					t.Errorf("a -> %s: want edge=%v, got %v", name, tc.imports, graph.Nodes["a"].Dependencies)
+				}
+			}
+			cycles := NewCircularDependencyDetector(graph).DetectCircularDependencies()
+			if cycles.HasCircularDependencies != tc.cycle {
+				t.Errorf("want cycle=%v, got %v", tc.cycle, cycles.CircularDependencies)
+			}
+		})
+	}
+}
+
+func TestModuleAnalyzerSpacedImportCycle(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "billing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]string{
+		"checkout.py":         "import billing . tax as tax\n",
+		"billing/__init__.py": "",
+		"billing/tax.py":      "import checkout\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := analyzer.AnalyzeProject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !graph.Nodes["checkout"].Dependencies["billing.tax"] ||
+		!NewCircularDependencyDetector(graph).DetectCircularDependencies().HasCircularDependencies {
+		t.Fatal("expected checkout -> billing.tax -> checkout")
+	}
+}
+
+func TestModuleAnalyzerSameNamedChild(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, target string
+		kind                 DependencyEdgeType
+		cycle                bool
+	}{
+		{"package", "import billing", "billing", DependencyEdgeImport, false},
+		{"alias", "import billing as pay", "billing", DependencyEdgeImport, false},
+		{"local", "def pay():\n    import billing", "billing", DependencyEdgeImport, false},
+		{"child", "import billing.billing", "billing.billing", DependencyEdgeImport, true},
+		{"from", "from billing import billing as pay", "billing.billing", DependencyEdgeFromImport, true},
+		{"attribute", "from billing import rate", "billing", DependencyEdgeFromImport, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "billing"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, source := range map[string]string{
+				"checkout.py":         tc.source + "\n",
+				"billing/__init__.py": "rate = 1\n",
+				"billing/billing.py":  "import checkout\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer, err := NewModuleAnalyzer(&ModuleAnalysisOptions{ProjectRoot: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph, err := analyzer.AnalyzeProject()
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := graph.Nodes["checkout"].Dependencies
+			if len(deps) != 1 || !deps[tc.target] {
+				t.Errorf("want only %s, got %v", tc.target, deps)
+			}
+			for _, edge := range graph.Edges {
+				if edge.From == "checkout" && edge.EdgeType != tc.kind {
+					t.Errorf("want edge kind %s, got %s", tc.kind, edge.EdgeType)
+				}
+			}
+			if got := NewCircularDependencyDetector(graph).DetectCircularDependencies().HasCircularDependencies; got != tc.cycle {
+				t.Errorf("want cycle=%v, got %v", tc.cycle, got)
+			}
+		})
+	}
+}

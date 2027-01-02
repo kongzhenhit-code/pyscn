@@ -96,6 +96,16 @@ flowchart TD
 
 #### Absolute Imports
 
+Each module in a comma-separated import is resolved independently. For example,
+`import billing as bill, inventory` adds the same dependencies as two separate
+imports. The alias `bill` refers to `billing`, and `inventory` still participates
+in cycle detection. Run `pyscn check --select deps .` to check for import cycles.
+
+Python allows whitespace and explicit line continuations around module dots.
+For example, `import billing . tax as tax` resolves to `billing.tax`.
+`from . . billing import tax` uses two relative levels. The dependency
+graph keeps the source locations of the original statements.
+
 For `import foo.bar` or `from foo.bar import Baz`, the analyzer searches in priority order:
 
 1. **Current file directory** -- check for `foo/bar.py` or `foo/bar/__init__.py`
@@ -106,6 +116,11 @@ For `import foo.bar` or `from foo.bar import Baz`, the analyzer searches in prio
 6. **Third-party fallback** -- if `includeThirdParty` is enabled, unresolved names are included as-is
 
 Results are cached in `resolvedModules` to avoid repeated filesystem lookups.
+
+A plain import points to the named module or package. For example, if both
+`billing/__init__.py` and `billing/billing.py` exist, `import billing as pay`
+points to the package. Only an explicit request such as `import billing.billing`
+or `from billing import billing` selects the child in this example.
 
 #### Relative Imports
 
@@ -135,9 +150,37 @@ When another module does `from mypackage import ClassA`, a naive analysis would 
 
 1. Parsing the target package's `__init__.py` with tree-sitter
 2. Building a map of exported name to actual source module
-3. Respecting `__all__` declarations when present (filtering to only declared exports)
+3. Keeping public re-exports filtered by `__all__` separate from explicit lookups
 4. Caching results per package to avoid repeated parsing
 5. Resolving each imported name independently -- different names may come from different source modules
+
+Named relative imports use the same lookup as absolute imports. For example:
+
+```python
+# shop/api/__init__.py
+from .prices import compute as quote
+
+# shop/checkout.py
+from .api import quote     # Same source as: from shop.api import quote
+```
+
+Run `pyscn analyze --select deps --json -o - .` from the project root.
+The direct dependency of `shop.checkout` is `shop.api.prices`, even when a
+separate `shop/api/quote.py` exists. If a partial scan omits `prices.py`,
+the dependency stays on `shop.api`. Imports and `__all__` assignments inside
+functions, classes, `TYPE_CHECKING` or `__main__` guards do not define
+package exports. The runtime `else` branch still counts.
+
+Adding `__all__ = ["version"]` and `version = 1` to this package does not
+change the dependency for an explicit `from .api import quote`. Python uses
+`__all__` for wildcard imports. The analyzer keeps `from .api import *` on
+the package without expanding individual names. An explicit
+`import shop.api.quote` still targets the child module.
+
+Bare relative imports such as `from . import quote` retain the child-module
+lookup. During package initialization the final export may not yet be bound.
+This static rule can still pick a same-named child if the export is already
+bound at runtime.
 
 #### TYPE_CHECKING Exclusion
 

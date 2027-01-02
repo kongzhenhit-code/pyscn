@@ -141,6 +141,7 @@ type Node struct {
 	Op        string   // For operations
 	Module    string   // For imports
 	Names     []string // For imports
+	ImportPos int      // Alias position in a plain import's Names (1-based, zero if unset)
 	Level     int      // For relative imports
 
 	// On NodeTry, handlers may process separate subgroups in source order.
@@ -443,13 +444,14 @@ func (n *Node) Copy() *Node {
 	}
 
 	copied := &Node{
-		Type:     n.Type,
-		Location: n.Location,
-		Name:     n.Name,
-		Op:       n.Op,
-		Module:   n.Module,
-		Names:    append([]string{}, n.Names...),
-		Level:    n.Level,
+		Type:      n.Type,
+		Location:  n.Location,
+		Name:      n.Name,
+		Op:        n.Op,
+		Module:    n.Module,
+		Names:     append([]string{}, n.Names...),
+		ImportPos: n.ImportPos,
+		Level:     n.Level,
 	}
 	copied.IsTryStar = n.IsTryStar
 	copied.Value = n.Value

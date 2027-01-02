@@ -20,6 +20,7 @@ type ReExportEntry struct {
 type ReExportMap struct {
 	PackageName string                    // The package name (e.g., "pkg_a")
 	Exports     map[string]*ReExportEntry // name -> source info
+	bindings    map[string]*ReExportEntry // explicit from-imports, including names outside __all__
 	AllDeclared []string                  // Names in __all__ if declared
 	HasAllDecl  bool                      // True if __all__ is explicitly declared
 }
@@ -100,7 +101,7 @@ func (r *ReExportResolver) UseParsedPackages(packages map[string]*parser.Node) {
 	r.cacheOnly = true
 }
 
-// ResolveReExport resolves an imported name to its actual source module.
+// ResolveReExport resolves a public re-export to its actual source module.
 // Returns (sourceModule, found).
 //
 // Parse errors are treated as "no re-exports found" - if the __init__.py
@@ -108,12 +109,21 @@ func (r *ReExportResolver) UseParsedPackages(packages map[string]*parser.Node) {
 // This is intentional: syntax errors in __init__.py shouldn't break dependency
 // analysis, and the error is cached to avoid repeated parse attempts.
 func (r *ReExportResolver) ResolveReExport(packageName, importedName string) (string, bool) {
+	return r.resolve(packageName, importedName, false)
+}
+
+// Explicit from-imports look up package attributes even when __all__ omits them.
+func (r *ReExportResolver) resolve(packageName, importedName string, explicit bool) (string, bool) {
 	reExportMap, _ := r.GetReExportMap(packageName)
 	if reExportMap == nil {
 		return "", false
 	}
 
-	entry, exists := reExportMap.Exports[importedName]
+	names := reExportMap.Exports
+	if explicit {
+		names = reExportMap.bindings
+	}
+	entry, exists := names[importedName]
 	if !exists {
 		return "", false
 	}
@@ -163,7 +173,8 @@ func (r *ReExportResolver) buildReExportMap(ast *parser.Node, packageName string
 	// Extract __all__ declaration if present
 	allNames, hasAll := r.extractAllDeclaration(ast)
 
-	// If __all__ is declared, filter exports to only include names in __all__
+	// Keep the original bindings when filtering the public view.
+	bindings := exports
 	if hasAll && len(allNames) > 0 {
 		filteredExports := make(map[string]*ReExportEntry)
 		for _, name := range allNames {
@@ -177,6 +188,7 @@ func (r *ReExportResolver) buildReExportMap(ast *parser.Node, packageName string
 	return &ReExportMap{
 		PackageName: packageName,
 		Exports:     exports,
+		bindings:    bindings,
 		AllDeclared: allNames,
 		HasAllDecl:  hasAll,
 	}
@@ -189,7 +201,7 @@ func (r *ReExportResolver) extractReExports(ast *parser.Node, packageName string
 	}
 
 	// Walk the AST looking for ImportFrom statements
-	r.walkNode(ast, func(node *parser.Node) bool {
+	r.walkPackageScope(ast, func(node *parser.Node) bool {
 		if node.Type == parser.NodeImportFrom {
 			r.processImportFrom(node, packageName, exports)
 		}
@@ -297,7 +309,7 @@ func (r *ReExportResolver) extractAllDeclaration(ast *parser.Node) ([]string, bo
 		return allNames, hasAll
 	}
 
-	r.walkNode(ast, func(node *parser.Node) bool {
+	r.walkPackageScope(ast, func(node *parser.Node) bool {
 		if node.Type == parser.NodeAssign {
 			// Check if this is __all__ = [...]
 			for _, target := range node.Targets {
@@ -338,10 +350,24 @@ func (r *ReExportResolver) extractListElements(assignNode *parser.Node) []string
 	return elements
 }
 
-// walkNode recursively walks the AST and calls the visitor function
-func (r *ReExportResolver) walkNode(node *parser.Node, visitor func(*parser.Node) bool) {
+// walkPackageScope visits potential runtime bindings in __init__.py. Imports
+// and __all__ assignments in a different scope cannot define package exports.
+func (r *ReExportResolver) walkPackageScope(node *parser.Node, visitor func(*parser.Node) bool) {
 	if node == nil {
 		return
+	}
+
+	switch node.Type {
+	case parser.NodeClassDef, parser.NodeFunctionDef, parser.NodeAsyncFunctionDef:
+		return
+	case parser.NodeIf, parser.NodeElifClause:
+		if isTypeCheckingCondition(node.Test) || isMainGuardCondition(node.Test) {
+			// Only the else/elif path can run when the package is imported.
+			for _, child := range node.Orelse {
+				r.walkPackageScope(child, visitor)
+			}
+			return
+		}
 	}
 
 	if !visitor(node) {
@@ -350,6 +376,6 @@ func (r *ReExportResolver) walkNode(node *parser.Node, visitor func(*parser.Node
 
 	// Walk all children
 	for _, child := range node.GetChildren() {
-		r.walkNode(child, visitor)
+		r.walkPackageScope(child, visitor)
 	}
 }

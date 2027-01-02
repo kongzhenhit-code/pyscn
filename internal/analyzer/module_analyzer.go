@@ -477,30 +477,50 @@ func ancestorDirsWithin(file, root string) []string {
 	}
 }
 
+// A plain import keeps its module in ImportedNames for reporting. Only a
+// from-import selects members (including possible submodules or re-exports).
+// importsFromNode writes "import <path>" for plain imports and the module
+// path alone for from-imports, regardless of aliases or source spacing.
+func (imp *ImportInfo) memberNames() []string {
+	if strings.HasPrefix(imp.Statement, "import ") {
+		return nil
+	}
+	return imp.ImportedNames
+}
+
 func (ma *ModuleAnalyzer) dependencyEdgeType(imp *ImportInfo) DependencyEdgeType {
 	if imp.IsRelative {
 		return DependencyEdgeRelative
 	}
-	if len(imp.ImportedNames) > 0 {
+	if len(imp.memberNames()) > 0 {
 		return DependencyEdgeFromImport
 	}
 	return DependencyEdgeImport
 }
 
 func (ma *ModuleAnalyzer) importDependencyTargets(graph *DependencyGraph, imp *ImportInfo, targetModule string) []string {
-	if len(imp.ImportedNames) == 0 {
+	members := imp.memberNames()
+	if len(members) == 0 {
 		return []string{targetModule}
 	}
 
-	targets := make(map[string]bool, len(imp.ImportedNames))
-	for _, importedName := range imp.ImportedNames {
+	targets := make(map[string]bool, len(members))
+	for _, importedName := range members {
 		if importedName == "*" {
 			targets[targetModule] = true
 			continue
 		}
 
-		if !imp.IsRelative {
-			if resolvedModule, found := ma.reExportResolver.ResolveReExport(targetModule, importedName); found {
+		// A named relative target is already fully qualified. For a bare
+		// "from . import x", the enclosing package can still be initializing,
+		// so its final export map may not describe the binding at this point.
+		if !imp.IsRelative || imp.Statement != "" {
+			if resolvedModule, found := ma.reExportResolver.resolve(targetModule, importedName, true); found {
+				// A partial scan may omit the source. Keep the known package
+				// edge instead of dropping it or selecting an unrelated child.
+				if graph.GetModule(resolvedModule) == nil {
+					resolvedModule = targetModule
+				}
 				targets[resolvedModule] = true
 				continue
 			}
@@ -583,38 +603,22 @@ func (ma *ModuleAnalyzer) importsFromNode(node *parser.Node) []*ImportInfo {
 
 	switch node.Type {
 	case parser.NodeImport:
-		var imports []*ImportInfo
-		if len(node.Children) > 0 {
-			for _, child := range node.Children {
-				if child.Type != parser.NodeAlias {
-					continue
-				}
-				imp := &ImportInfo{
-					Statement:      fmt.Sprintf("import %s", child.Name),
-					ImportedNames:  []string{child.Name},
-					IsRelative:     false,
-					Line:           node.Location.StartLine,
-					IsTypeChecking: isTypeChecking,
-					IsLazy:         isLazy,
-				}
-				if alias, ok := child.Value.(string); ok {
-					imp.Alias = alias
-				}
-				imports = append(imports, imp)
-			}
-			return imports
-		}
-
-		imports = make([]*ImportInfo, 0, len(node.Names))
-		for _, name := range node.Names {
-			imports = append(imports, &ImportInfo{
+		// Names contains every target. Only aliased targets have child nodes.
+		imports := make([]*ImportInfo, len(node.Names))
+		for i, name := range node.Names {
+			imports[i] = &ImportInfo{
 				Statement:      fmt.Sprintf("import %s", name),
 				ImportedNames:  []string{name},
-				IsRelative:     false,
 				Line:           node.Location.StartLine,
 				IsTypeChecking: isTypeChecking,
 				IsLazy:         isLazy,
-			})
+			}
+		}
+		// Match by occurrence because a name can repeat (import b, b as bee).
+		for _, alias := range node.Children {
+			if alias.Type == parser.NodeAlias && alias.ImportPos > 0 && alias.ImportPos <= len(imports) {
+				imports[alias.ImportPos-1].Alias, _ = alias.Value.(string)
+			}
 		}
 		return imports
 
@@ -702,7 +706,7 @@ func (ma *ModuleAnalyzer) resolveAbsoluteImportFromGraph(graph *DependencyGraph,
 	if graph.GetModule(moduleName) != nil {
 		return moduleName
 	}
-	for _, importedName := range imp.ImportedNames {
+	for _, importedName := range imp.memberNames() {
 		if importedName == "" || importedName == "*" {
 			continue
 		}
@@ -1264,7 +1268,7 @@ func (ma *ModuleAnalyzer) isInTypeCheckingBlock(node *parser.Node) bool {
 	current := node.Parent
 	for current != nil {
 		if current.Type == parser.NodeIf || current.Type == parser.NodeElifClause {
-			if ma.isTypeCheckingCondition(current.Test) && containsDirectNode(current.Body, child) {
+			if isTypeCheckingCondition(current.Test) && containsDirectNode(current.Body, child) {
 				return true
 			}
 		}
@@ -1329,7 +1333,7 @@ func containsDirectNode(nodes []*parser.Node, target *parser.Node) bool {
 	return false
 }
 
-func (ma *ModuleAnalyzer) isTypeCheckingCondition(expr *parser.Node) bool {
+func isTypeCheckingCondition(expr *parser.Node) bool {
 	if expr == nil {
 		return false
 	}
@@ -1343,13 +1347,13 @@ func (ma *ModuleAnalyzer) isTypeCheckingCondition(expr *parser.Node) bool {
 	}
 
 	if expr.Type == parser.NodeBoolOp {
-		return ma.isTypeCheckingBoolOp(expr)
+		return isTypeCheckingBoolOp(expr)
 	}
 
 	return false
 }
 
-func (ma *ModuleAnalyzer) isTypeCheckingBoolOp(expr *parser.Node) bool {
+func isTypeCheckingBoolOp(expr *parser.Node) bool {
 	children := expr.GetChildren()
 	if len(children) == 0 {
 		return false
@@ -1358,13 +1362,13 @@ func (ma *ModuleAnalyzer) isTypeCheckingBoolOp(expr *parser.Node) bool {
 	switch expr.Op {
 	case "and":
 		for _, child := range children {
-			if ma.isTypeCheckingCondition(child) {
+			if isTypeCheckingCondition(child) {
 				return true
 			}
 		}
 	case "or":
 		for _, child := range children {
-			if !ma.isTypeCheckingCondition(child) {
+			if !isTypeCheckingCondition(child) {
 				return false
 			}
 		}
